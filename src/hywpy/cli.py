@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hywpy import __version__
-from hywpy.backends.cpp_backend import CompileResult
 from hywpy.bridge.binding_gen import render_template
 from hywpy.builder import build_module, check_module, prepare_pure_python
+from hywpy.cache import CACHE_DIRNAME
 from hywpy.codegen import GeneratedPython, dump_source_map
 from hywpy.config import (
     CONFIG_FILENAME,
@@ -42,7 +42,7 @@ class _BuiltTarget:
     entry_path: Path
     source_map_path: Path
     generated: GeneratedPython
-    compiled: CompileResult | None
+    extension_path: Path | None
     exported_names: tuple[str, ...]
 
 
@@ -149,10 +149,16 @@ def _cmd_build(args: argparse.Namespace) -> int:
     source = Path(args.file)
     config, host = _resolve_target(source, args.host)
     out_dir = Path(args.output) if args.output is not None else _default_build_dir(source, config)
-    target = _build_target(source, out_dir, config, host)
+    target = _build_target(
+        source,
+        out_dir,
+        config,
+        host,
+        cache_dir=_cache_root(source, config),
+    )
     print(f"已构建: {source} -> {target.entry_path}")
-    if target.compiled is not None:
-        print(f"扩展模块: {target.compiled.output_path}")
+    if target.extension_path is not None:
+        print(f"扩展模块: {target.extension_path}")
     return 0
 
 
@@ -163,7 +169,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if kind == "pure-python":
         command = [sys.executable, str(source), *args.script_args]
     else:
-        target = _build_target(source, _default_run_dir(source, config), config, host)
+        target = _build_target(
+            source,
+            _default_run_dir(source, config),
+            config,
+            host,
+            cache_dir=_cache_root(source, config),
+        )
         command = [sys.executable, str(target.entry_path), *args.script_args]
     try:
         completed = subprocess.run(command, check=False)
@@ -202,7 +214,11 @@ def _default_build_dir(source: Path, config: ProjectConfig | None) -> Path:
 
 
 def _default_run_dir(source: Path, config: ProjectConfig | None) -> Path:
-    return _base_dir(source, config) / ".hywpycache" / "build" / source.stem
+    return _base_dir(source, config) / CACHE_DIRNAME / "build" / source.stem
+
+
+def _cache_root(source: Path, config: ProjectConfig | None) -> Path:
+    return _base_dir(source, config) / CACHE_DIRNAME
 
 
 def _build_target(
@@ -210,6 +226,8 @@ def _build_target(
     out_dir: Path,
     config: ProjectConfig | None,
     host: Host,
+    *,
+    cache_dir: Path | None = None,
 ) -> _BuiltTarget:
     kind = _classify(host, source)
     if kind == "pure-python":
@@ -230,17 +248,17 @@ def _build_target(
             entry_path=entry_path,
             source_map_path=source_map_path,
             generated=generated,
-            compiled=None,
+            extension_path=None,
             exported_names=(),
         )
 
-    result = build_module(source, output_dir=out_dir, config=config)
+    result = build_module(source, output_dir=out_dir, config=config, cache_dir=cache_dir)
     return _BuiltTarget(
         entry_path=result.entry_path,
         source_map_path=result.source_map_path,
-        generated=result.check.generated,
-        compiled=result.compiled,
-        exported_names=result.check.bindings.exported_names,
+        generated=result.generated,
+        extension_path=result.extension_path,
+        exported_names=result.exported_names,
     )
 
 

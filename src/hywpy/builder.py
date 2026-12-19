@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from hywpy import __version__
 from hywpy.backends.cpp_backend import CompileResult, compile_extension
 from hywpy.bridge.binding_gen import BindingResult, generate_bindings
+from hywpy.cache import compute_cache_key, restore_build, store_build
 from hywpy.codegen import GeneratedPython, dump_source_map, generate_python_entry
 from hywpy.config import ProjectConfig
 from hywpy.errors import HywpyError, SourceSpan
 from hywpy.frontend.ast_nodes import EmbedBlock, Module
 from hywpy.frontend.interpolation import interpolate_module
 from hywpy.frontend.parser import parse_file
+
+ENTRY_FILENAME = "main.py"
+SOURCE_MAP_FILENAME = "main.py.map"
 
 
 @dataclass(frozen=True)
@@ -35,8 +41,13 @@ class BuildResult:
     output_dir: Path
     entry_path: Path
     source_map_path: Path
-    check: CheckResult
+    generated: GeneratedPython
+    exported_names: tuple[str, ...]
+    extension_path: Path | None
     compiled: CompileResult | None
+    cache_hit: bool
+    cache_key: str | None
+    check: CheckResult | None = None
 
 
 def check_module(source_path: str | Path) -> CheckResult:
@@ -61,18 +72,36 @@ def build_module(
     *,
     output_dir: str | Path,
     config: ProjectConfig | None = None,
+    cache_dir: str | Path | None = None,
 ) -> BuildResult:
-    """Build a Python-host module: generate entry code and compile C++ if needed."""
-    check = check_module(source_path)
-    out_dir = Path(output_dir)
-    compiled: CompileResult | None = None
+    """Build a Python-host module: generate entry code and compile C++ if needed.
 
-    if check.bindings.cpp_source:
-        base_dir = (
-            config.root
-            if config is not None and config.root is not None
-            else Path(source_path).resolve().parent
+    When ``cache_dir`` is given, artifacts are looked up by a content hash of
+    the source and effective configuration; a hit restores them without
+    invoking the C++ compiler.
+    """
+    path = Path(source_path)
+    out_dir = Path(output_dir)
+    source_bytes = _read_source_bytes(path)
+    base_dir = (
+        config.root if config is not None and config.root is not None else path.resolve().parent
+    )
+    cache_key: str | None = None
+    if cache_dir is not None:
+        cache_root = Path(cache_dir)
+        cache_key = compute_cache_key(
+            source_path=path,
+            source_bytes=source_bytes,
+            config=config,
+            base_dir=base_dir,
         )
+        cached = _restore_cached_build(cache_root, cache_key, out_dir, path)
+        if cached is not None:
+            return cached
+
+    check = check_module(path)
+    compiled: CompileResult | None = None
+    if check.bindings.cpp_source:
         compiled = compile_extension(
             check.bindings.cpp_source,
             module_name=check.bindings.module_name,
@@ -83,22 +112,30 @@ def build_module(
     else:
         out_dir.mkdir(parents=True, exist_ok=True)
 
-    entry_path = out_dir / "main.py"
-    source_map_path = out_dir / "main.py.map"
+    entry_path = out_dir / ENTRY_FILENAME
+    source_map_path = out_dir / SOURCE_MAP_FILENAME
     entry_path.write_text(check.generated.source, encoding="utf-8", newline="\n")
     source_map_path.write_text(
         dump_source_map(check.generated, source_path=str(source_path)),
         encoding="utf-8",
         newline="\n",
     )
-    return BuildResult(
-        source_path=Path(source_path),
+    result = BuildResult(
+        source_path=path,
         output_dir=out_dir,
         entry_path=entry_path,
         source_map_path=source_map_path,
-        check=check,
+        generated=check.generated,
+        exported_names=check.bindings.exported_names,
+        extension_path=compiled.output_path if compiled is not None else None,
         compiled=compiled,
+        cache_hit=False,
+        cache_key=cache_key,
+        check=check,
     )
+    if cache_dir is not None and cache_key is not None:
+        _store_cached_build(Path(cache_dir), cache_key, result)
+    return result
 
 
 def prepare_pure_python(source_path: str | Path) -> GeneratedPython:
@@ -164,6 +201,88 @@ def validate_python_entry(
         ) from exc
 
 
+def _read_source_bytes(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError as exc:
+        raise HywpyError(
+            "E3001",
+            f"源文件不存在: {path}",
+            hint="请检查文件路径是否正确",
+        ) from exc
+    except OSError as exc:
+        raise HywpyError(
+            "E3001",
+            f"无法读取源文件 {path}: {exc}",
+        ) from exc
+
+
+def _store_cached_build(cache_root: Path, key: str, result: BuildResult) -> None:
+    files: dict[str, Path] = {
+        ENTRY_FILENAME: result.entry_path,
+        SOURCE_MAP_FILENAME: result.source_map_path,
+    }
+    extension_name: str | None = None
+    if result.compiled is not None:
+        files[result.compiled.source_path.name] = result.compiled.source_path
+        files[result.compiled.output_path.name] = result.compiled.output_path
+        extension_name = result.compiled.output_path.name
+    manifest: dict[str, object] = {
+        "hywpy": __version__,
+        "module_name": result.check.bindings.module_name if result.check else "",
+        "exported_names": list(result.exported_names),
+        "imported_names": list(result.generated.imported_names),
+        "extension": extension_name,
+    }
+    store_build(cache_root, key, files=files, manifest=manifest)
+
+
+def _restore_cached_build(
+    cache_root: Path,
+    key: str,
+    out_dir: Path,
+    source_path: Path,
+) -> BuildResult | None:
+    manifest = restore_build(cache_root, key, out_dir)
+    if manifest is None:
+        return None
+    try:
+        entry_path = out_dir / ENTRY_FILENAME
+        source_map_path = out_dir / SOURCE_MAP_FILENAME
+        source = entry_path.read_text(encoding="utf-8")
+        map_payload = json.loads(source_map_path.read_text(encoding="utf-8"))
+        line_map = tuple(int(item) for item in map_payload["lines"])
+        exported_names = tuple(str(item) for item in manifest["exported_names"])
+        imported_names = tuple(str(item) for item in manifest["imported_names"])
+        extension_name = manifest.get("extension")
+        extension_path: Path | None = None
+        if isinstance(extension_name, str) and extension_name:
+            extension_path = out_dir / extension_name
+            if not extension_path.is_file():
+                return None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+
+    generated = GeneratedPython(
+        source=source,
+        line_map=line_map,
+        imported_names=imported_names,
+    )
+    return BuildResult(
+        source_path=source_path,
+        output_dir=out_dir,
+        entry_path=entry_path,
+        source_map_path=source_map_path,
+        generated=generated,
+        exported_names=exported_names,
+        extension_path=extension_path,
+        compiled=None,
+        cache_hit=True,
+        cache_key=key,
+        check=None,
+    )
+
+
 def _identity_line_map(source: str) -> tuple[int, ...]:
     if not source:
         return ()
@@ -172,6 +291,8 @@ def _identity_line_map(source: str) -> tuple[int, ...]:
 
 
 __all__ = [
+    "ENTRY_FILENAME",
+    "SOURCE_MAP_FILENAME",
     "BuildResult",
     "CheckResult",
     "build_module",
