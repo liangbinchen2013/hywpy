@@ -23,9 +23,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", metavar="command")
 
-    subparsers.add_parser("info", help="show environment information").set_defaults(
-        func=_cmd_info
-    )
+    subparsers.add_parser("info", help="show environment information").set_defaults(func=_cmd_info)
 
     return parser
 
