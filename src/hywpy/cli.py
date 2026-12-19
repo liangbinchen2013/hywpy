@@ -12,7 +12,13 @@ from pathlib import Path
 
 from hywpy import __version__
 from hywpy.bridge.binding_gen import render_template
-from hywpy.builder import build_module, check_module, prepare_pure_python
+from hywpy.builder import (
+    build_cpp_executable,
+    build_module,
+    check_cpp_host,
+    check_module,
+    prepare_pure_python,
+)
 from hywpy.cache import CACHE_DIRNAME
 from hywpy.codegen import GeneratedPython, dump_source_map
 from hywpy.config import (
@@ -26,23 +32,21 @@ from hywpy.config import (
 from hywpy.errors import HywpyError
 
 
-def _unsupported_cpp_host() -> HywpyError:
+def _unsupported_pure_cpp() -> HywpyError:
     return HywpyError(
         "E3005",
-        "C++ 宿主模式尚未实现（C++ 调用 Python 的嵌入桥接）",
-        hint=(
-            "当前版本支持 Python 宿主 .hywpy（Python 调用 C++）；"
-            '请使用 host="python" 或 --host=python'
-        ),
+        "纯 C++ 源文件模式尚未实现",
+        hint="请使用 .hywpy C++ 宿主文件，或用 --host=python 指定 Python 宿主",
     )
 
 
 @dataclass(frozen=True)
 class _BuiltTarget:
-    entry_path: Path
-    source_map_path: Path
-    generated: GeneratedPython
+    entry_path: Path | None
+    source_map_path: Path | None
+    generated: GeneratedPython | None
     extension_path: Path | None
+    executable_path: Path | None
     exported_names: tuple[str, ...]
 
 
@@ -139,6 +143,13 @@ def _cmd_check(args: argparse.Namespace) -> int:
         prepare_pure_python(source)
         print(f"检查通过: {source}")
         return 0
+    if kind == "hybrid-cpp":
+        result = check_cpp_host(source)
+        count = len(result.module.blocks_for("python"))
+        print(f"检查通过: {source}（嵌入 {count} 个 Python 代码块）")
+        return 0
+    if kind == "pure-cpp":
+        raise _unsupported_pure_cpp()
     result = check_module(source)
     count = len(result.bindings.exported_names)
     print(f"检查通过: {source}（导出 {count} 个 C++ 函数）")
@@ -156,9 +167,12 @@ def _cmd_build(args: argparse.Namespace) -> int:
         host,
         cache_dir=_cache_root(source, config),
     )
-    print(f"已构建: {source} -> {target.entry_path}")
+    destination = target.entry_path if target.entry_path is not None else target.executable_path
+    print(f"已构建: {source} -> {destination}")
     if target.extension_path is not None:
         print(f"扩展模块: {target.extension_path}")
+    if target.executable_path is not None:
+        print(f"可执行文件: {target.executable_path}")
     return 0
 
 
@@ -168,6 +182,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     kind = _classify(host, source)
     if kind == "pure-python":
         command = [sys.executable, str(source), *args.script_args]
+    elif kind == "pure-cpp":
+        raise _unsupported_pure_cpp()
     else:
         target = _build_target(
             source,
@@ -176,14 +192,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
             host,
             cache_dir=_cache_root(source, config),
         )
-        command = [sys.executable, str(target.entry_path), *args.script_args]
+        if target.executable_path is not None:
+            command = [str(target.executable_path), *args.script_args]
+        else:
+            assert target.entry_path is not None
+            command = [sys.executable, str(target.entry_path), *args.script_args]
     try:
         completed = subprocess.run(command, check=False)
     except OSError as exc:
         raise HywpyError(
             "E3005",
-            f"无法启动 Python 解释器: {exc}",
-            hint="请检查 Python 解释器路径是否有效",
+            f"无法启动程序: {exc}",
+            hint="请检查解释器或可执行文件路径是否有效",
         ) from exc
     return completed.returncode
 
@@ -196,11 +216,12 @@ def _resolve_target(source: Path, cli_host: str | None) -> tuple[ProjectConfig |
 
 
 def _classify(host: Host, source: Path) -> str:
+    suffix = source.suffix.lower()
     if host == "cpp":
-        raise _unsupported_cpp_host()
-    if source.suffix.lower() == ".py":
+        return "hybrid-cpp" if suffix == ".hywpy" else "pure-cpp"
+    if suffix == ".py":
         return "pure-python"
-    return "hybrid"
+    return "hybrid-python"
 
 
 def _base_dir(source: Path, config: ProjectConfig | None) -> Path:
@@ -249,8 +270,26 @@ def _build_target(
             source_map_path=source_map_path,
             generated=generated,
             extension_path=None,
+            executable_path=None,
             exported_names=(),
         )
+    if kind == "hybrid-cpp":
+        cpp_result = build_cpp_executable(
+            source,
+            output_dir=out_dir,
+            config=config,
+            cache_dir=cache_dir,
+        )
+        return _BuiltTarget(
+            entry_path=None,
+            source_map_path=None,
+            generated=None,
+            extension_path=None,
+            executable_path=cpp_result.executable_path,
+            exported_names=(),
+        )
+    if kind == "pure-cpp":
+        raise _unsupported_pure_cpp()
 
     result = build_module(source, output_dir=out_dir, config=config, cache_dir=cache_dir)
     return _BuiltTarget(
@@ -258,6 +297,7 @@ def _build_target(
         source_map_path=result.source_map_path,
         generated=result.generated,
         extension_path=result.extension_path,
+        executable_path=None,
         exported_names=result.exported_names,
     )
 

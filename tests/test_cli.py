@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from hywpy import __version__
+from hywpy.backends.cpp_backend import executable_suffix
 from hywpy.cli import main
 from hywpy.config import load_config
 
@@ -152,11 +153,60 @@ def test_check_pure_python(tmp_path, capsys):
     assert f"  --> {bad}:1:" in err
 
 
-def test_check_rejects_cpp_host(capsys):
-    assert main(["check", "--host", "cpp", "anything.hywpy"]) == 1
+def test_check_cpp_host_valid(tmp_path, capsys):
+    source = tmp_path / "embed.hywpy"
+    source.write_text(
+        "python '''\ndef greet():\n    return 'hi'\n'''\nint main() {\n    return 0;\n}\n",
+        encoding="utf-8",
+    )
+
+    assert main(["check", "--host", "cpp", str(source)]) == 0
+
+    out = capsys.readouterr().out
+    assert "检查通过" in out
+    assert "嵌入 1 个 Python 代码块" in out
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["embed.hywpy"]
+
+
+def test_check_cpp_host_reports_python_syntax_error(tmp_path, capsys):
+    source = tmp_path / "broken.hywpy"
+    source.write_text(
+        "python '''\ndef broken(:\n    pass\n'''\nint main() { return 0; }\n",
+        encoding="utf-8",
+    )
+
+    assert main(["check", "--host", "cpp", str(source)]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error[E1002]" in captured.err
+    assert f"  --> {source}:2:" in captured.err
+
+
+def test_check_cpp_host_requires_main(tmp_path, capsys):
+    source = tmp_path / "nomain.hywpy"
+    source.write_text("python '''\nprint('x')\n'''\nint helper() { return 0; }\n", encoding="utf-8")
+
+    assert main(["check", "--host", "cpp", str(source)]) == 1
+
     err = capsys.readouterr().err
-    assert "error[E3005]" in err
-    assert "C++ 宿主模式尚未实现" in err
+    assert "error[E5001]" in err
+    assert "缺少 main()" in err
+
+
+def test_check_uses_hyproj_cpp_host(tmp_path, capsys):
+    source = tmp_path / "embed.hywpy"
+    source.write_text(
+        "python '''\ndef greet():\n    return 'hi'\n'''\nint main() { return 0; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".hyproj").write_text(
+        '[project]\nname = "embed"\nmode = "mixed"\nhost = "cpp"\n',
+        encoding="utf-8",
+    )
+
+    assert main(["check", str(source)]) == 0
+    assert "嵌入 1 个 Python 代码块" in capsys.readouterr().out
 
 
 def test_build_writes_entry_and_source_map(tmp_path, capsys):
@@ -214,6 +264,59 @@ def test_e2e_run_interpolated_block(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "50"
+
+
+@requires_gpp
+def test_e2e_cpp_host_run_and_build(tmp_path):
+    source = tmp_path / "app.hywpy"
+    source.write_text(
+        "const int N = 10;\n"
+        "python '''\n"
+        "def describe(data):\n"
+        "    print(' '.join(str(x) for x in sorted(data, reverse=True)), flush=True)\n"
+        "\n"
+        "def scale(x):\n"
+        "    return x * $N\n"
+        "'''\n"
+        "#include <iostream>\n"
+        "#include <string>\n"
+        "#include <vector>\n"
+        "int main(int argc, char** argv) {\n"
+        '    py::call("describe", std::vector<int>{3, 1, 4, 1, 5});\n'
+        '    std::cout << py::call("scale", 5).cast<int>() << std::endl;\n'
+        "    if (argc > 1) {\n"
+        "        std::cout << argv[1] << std::endl;\n"
+        "    }\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    ran = _run_cli(tmp_path, "run", "--host", "cpp", str(source), "hello")
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.splitlines() == ["5 4 3 1 1", "50", "hello"]
+    assert (tmp_path / ".hywpycache").is_dir()
+
+    out = tmp_path / "dist"
+    built = _run_cli(tmp_path, "build", "--host", "cpp", str(source), "-o", str(out))
+
+    assert built.returncode == 0, built.stderr
+    assert "已构建" in built.stdout
+    assert "可执行文件" in built.stdout
+    executable = out / f"app{executable_suffix()}"
+    assert executable.is_file()
+
+    direct = subprocess.run(
+        [str(executable), "world"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert direct.returncode == 0, direct.stderr
+    assert direct.stdout.splitlines() == ["5 4 3 1 1", "50", "world"]
 
 
 @requires_gpp
