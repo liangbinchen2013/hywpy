@@ -11,6 +11,7 @@ from hywpy import __version__
 from hywpy.backends.cpp_backend import (
     CompileResult,
     ExecutableResult,
+    check_cpp_source,
     check_source_file,
     compile_executable,
     compile_extension,
@@ -105,7 +106,12 @@ class NativeBuildResult:
     check: NativeCheckResult | None = None
 
 
-def check_cpp_host(source_path: str | Path) -> CppCheckResult:
+def check_cpp_host(
+    source_path: str | Path,
+    *,
+    config: ProjectConfig | None = None,
+    verify_cpp: bool = False,
+) -> CppCheckResult:
     """Parse, interpolate and validate a C++-host module's embedded Python."""
     path = Path(source_path)
     module = parse_file(path, host="cpp")
@@ -113,6 +119,15 @@ def check_cpp_host(source_path: str | Path) -> CppCheckResult:
     embed = generate_embedded_executable(module, block_codes=interpolated)
     _validate_embedded_python(module, interpolated)
     _validate_inline_python(module, embed.inline_functions)
+    if verify_cpp:
+        base_dir = (
+            config.root if config is not None and config.root is not None else path.resolve().parent
+        )
+        check_cpp_source(
+            embed.cpp_source,
+            cpp=config.cpp if config is not None else None,
+            base_dir=base_dir,
+        )
     return CppCheckResult(
         source_path=path,
         module=module,
