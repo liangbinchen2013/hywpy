@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hywpy"
+dynamic = ["version"]
+description = "An enhanced Python experience: friendlier tooling and batteries included."
+readme = "README.md"
+requires-python = ">=3.10"
+keywords = ["python", "enhanced", "cli", "tooling"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "build>=1.2",
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+hywpy = "hywpy.cli:main"
+
+[tool.hatch.version]
+path = "src/hywpy/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hywpy"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
