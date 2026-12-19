@@ -1,13 +1,15 @@
 # hywpy
 
-hywpy 是把 **g++ 与 Python 缝合在一起**的混合编程工具链：在 `.hywpy` 文件里同时编写 Python 宿主代码和 C++ 嵌入代码，hywpy 自动生成 pybind11 绑定、调用 g++ 编译扩展，并在编译期完成类型校验、`$变量` 插值与源码行号映射。
+hywpy 是把 **g++ 与 Python 缝合在一起**的混合编程工具链：在 `.hywpy` 文件里同时编写 Python 宿主代码和 C++ 嵌入代码（或反过来，用 C++ 宿主代码嵌入 Python），hywpy 自动生成 pybind11 绑定或嵌入入口、调用 g++ 编译，并在编译期完成类型校验、`$变量` 插值与源码行号映射。
 
 - 不修改 g++ / CPython
 - Python 调用 C++：`cpp '''...'''` 块自动导出为 Python 函数
+- C++ 调用 Python：`python '''...'''` 块通过 `pybind11::embed` 嵌入，使用 `py::call()` 调用
+- 纯 Python `.py` 与纯 C++ `.cpp` 源文件同样可以直接 `check` / `build` / `run`
 - 详细的 rustc 风格中文诊断（错误码、文件行列、源码片段、插入符、修复提示）
 
-> 当前版本 `0.1.0` 已打通 **Python 宿主 + C++ 嵌入**（`hywpy new/run/build/check`）。
-> C++ 宿主嵌入 Python（`python '''...'''`）以及纯 C++ 入口仍在路线图中，见 [docs/technical-design.md](docs/technical-design.md)。
+> 当前版本 `0.1.0` 已支持 Python 宿主、C++ 宿主、纯 Python 与纯 C++ 模式。
+> 仍在路线图中的特性见文末，完整设计见 [docs/technical-design.md](docs/technical-design.md)。
 
 ## 环境要求
 
@@ -50,6 +52,10 @@ demo/
 ```
 
 ## 混合源码 `.hywpy`
+
+`.hywpy` 的默认宿主是 Python（可用 `--host cpp` 或 `.hyproj` 的 `host = "cpp"` 切换为 C++ 宿主）。
+
+### Python 宿主调用 C++
 
 在 Python 宿主代码中用 `cpp '''...'''`（或 `cpp """..."""`）嵌入 C++，块内顶层函数会被自动校验并导出为 Python 函数：
 
@@ -121,6 +127,47 @@ print(name())    # hywpy
 - 变量未在宿主顶层声明 → `E2001`；已声明但不是字面量（例如函数调用结果）→ `E2002`。
 - 插值是文本替换，请放在表达式位置使用（例如 `return $NAME;`，不要写成 `"$NAME"`）。
 
+### C++ 宿主调用 Python
+
+用 `--host cpp`（或 `.hyproj` 中 `host = "cpp"`）将 `.hywpy` 按 C++ 宿主解析。宿主代码中用 `python '''...'''` 嵌入 Python 代码块，整个 C++ 程序会通过 `pybind11::embed` 链接 Python 并编译为可执行文件：
+
+```cpp
+// app.hywpy（hywpy run --host cpp app.hywpy）
+#include <iostream>
+#include <string>
+#include <vector>
+
+const int N = 10;
+
+python '''
+def process(data):
+    return sorted(data, reverse=True)
+
+def scale(x):
+    return x * $N
+'''
+
+int main(int argc, char** argv) {
+    py::call("process", std::vector<int>{3, 1, 4, 1, 5});
+    for (int x : py::call("process", std::vector<int>{3, 1, 4, 1, 5})) {
+        std::cout << x << " ";
+    }
+    std::cout << std::endl;
+    std::cout << py::call("scale", 5).cast<int>() << std::endl;
+    return 0;
+}
+```
+
+- 所有 `python` 块会在解释器启动后按顺序执行到 `__main__` 命名空间；宿主代码必须定义 `main()`，hywpy 会将其重命名为包装入口并在初始化解释器后调用（支持 `main()`、`main(argc)`、`main(argc, argv)`）。
+- `py::call("name", args...)` 调用嵌入的 Python 函数，返回可迭代的 `CallResult`：可直接范围 `for`，也可 `.cast<T>()` 转为 C++ 类型（需要 `#include <pybind11/stl.h>` 支持的标准容器转换由生成源码自动包含）。
+- Python 抛出的异常会打印到 stderr 并以退出码 `1` 结束。
+- C++ 宿主中的 `$var` 来自 C++ 顶层字面量声明（如 `const int N = 10;`、`constexpr double RATE = 2.5;`、`const std::string NAME = "hywpy";`），在 `python` 块中转换为 Python 字面量；未声明 → `E2001`，非字面量 → `E2002`。
+
+### 纯 Python 与纯 C++
+
+- `.py`：直接执行原文件；`check` 做语法检查，`build` 输出带恒等源码映射的 `main.py` 与 `main.py.map`。
+- `.cpp`：不嵌入 Python，直接调用 g++ 编译；`check` 使用 `g++ -fsyntax-only`（不产生产物），`build` 生成可执行文件，`run` 编译后执行并转发参数与退出码。`[cpp]` 的 `flags` / `includes` / `standard` / `compiler` 同样生效。
+
 ## CLI 用法
 
 ```bash
@@ -135,16 +182,16 @@ hywpy run [--host cpp|python|mixed] <file> [args...]
 | 命令 | 行为 |
 |---|---|
 | `hywpy new <name>` | 创建项目骨架（`.hyproj`、`main.hywpy`、`include/`） |
-| `hywpy check <file>` | 解析、插值、类型校验、Python 语法检查；不写任何产物 |
-| `hywpy build <file>` | 生成 `main.py`、`main.py.map`、`_hywpy_ext.cpp` 并调用 g++ 编译扩展；默认输出到 `build/<文件名>/`，`-o` 可覆盖 |
-| `hywpy run <file>` | 构建后立即用当前 Python 解释器执行入口；默认产物在 `.hywpycache/build/<文件名>/`，`args...` 传给脚本 |
+| `hywpy check <file>` | 解析、插值、类型校验、Python 语法检查（C++ 宿主另检查嵌入 Python 并生成嵌入源码；纯 C++ 调用 `g++ -fsyntax-only`）；不写任何产物 |
+| `hywpy build <file>` | Python 宿主：生成 `main.py`、`main.py.map`、`_hywpy_ext.cpp` 并编译扩展；C++ 宿主/纯 C++：编译可执行文件。默认输出到 `build/<文件名>/`，`-o` 可覆盖 |
+| `hywpy run <file>` | 构建后立即执行入口（Python 宿主用当前解释器运行 `main.py`，C++ 宿主/纯 C++ 直接运行可执行文件）；默认产物在 `.hywpycache/build/<文件名>/`，`args...` 原样传给程序 |
 | `hywpy info` | 显示 hywpy / Python / 平台信息 |
 
 补充：
 
-- 纯 Python 文件（`.py`）也可直接 `check` / `build` / `run`：`run` 直接执行原文件，`build` 输出带恒等行号映射的入口。
-- 构建成功后可进入产物目录运行 `python main.py`（确保扩展与 `main.py` 同目录）。
 - `--host` 优先级：命令行 `--host` > `.hyproj` 的 `mode` / `host` > 文件扩展名（`.cpp` → cpp，`.py` → python，`.hywpy` → 混合模式，默认宿主 python）。
+- C++ 宿主写法：`hywpy run --host cpp app.hywpy`，或在 `.hyproj` 中设置 `mode = "mixed"`、`host = "cpp"` 后直接 `hywpy run app.hywpy`。
+- 构建成功后可进入产物目录运行 `python main.py`（确保扩展与 `main.py` 同目录），或直接运行生成的可执行文件。
 
 ### 缓存
 
@@ -189,7 +236,7 @@ gil = "auto"               # auto | manual
 
 - `[cpp].flags` 会传给 g++；`[cpp].includes` 的相对路径相对于 `.hyproj` 所在目录解析。
 - 未知配置项、类型错误、非法取值会报 `E3003`；配置无法读取或 TOML 语法错误报 `E3002`。
-- `[python]` 与 `[bridge]` 字段已可解析，供后续嵌入模式与异常/GIL 策略使用。
+- `[python]` 与 `[bridge]` 字段已可解析，其中 `[bridge]` 的异常/GIL 策略将在后续版本接入生成代码。
 
 ## 错误诊断
 
@@ -208,18 +255,18 @@ error[E4001]: 不支持的跨语言类型 'int*'（函数 'get' 的返回类型�
 | 错误码 | 含义 |
 |---|---|
 | `E1001` | 未预期的字符 / token（Lark 解析失败、嵌入块缺少结束符） |
-| `E1002` | Python 宿主代码语法错误（行列已从生成入口映射回原文） |
+| `E1002` | Python 宿主 / 嵌入 Python 块语法错误（行列映射回原文） |
 | `E2001` | 未声明的 `$变量` 插值 |
 | `E2002` | `$变量` 不是字面量，无法在编译期确定值 |
 | `E3001` | 源文件不存在或无法读取 |
 | `E3002` | 配置文件不存在 / 无法解析 |
 | `E3003` | 配置项非法或取值无效 |
 | `E3004` | 无法根据扩展名判断宿主语言 |
-| `E3005` | 不支持的运行模式（如尚在路线图中的 C++ 宿主模式）或产物写入失败 |
+| `E3005` | 不支持的运行模式，或程序无法启动 / 产物写入失败 |
 | `E3006` | 项目骨架目录已存在或无法创建 |
 | `E4001` | 不支持的跨语言类型（指针、引用、自定义类型等） |
 | `E4003` | 重复导出函数名 / 不支持重载自动绑定 / 默认参数 |
-| `E5001` | g++ 编译失败 |
+| `E5001` | g++ 编译失败（Python 宿主绑定、C++ 宿主嵌入、纯 C++ 均适用） |
 | `E5002` | 找不到或无法启动 C++ 编译器 |
 
 示例：验证错误不会生成任何产物：
@@ -243,7 +290,8 @@ age = cin.read_int()
 
 - `cout << x` 支持链式输出，`bool` 按 C++ 默认格式输出为 `1` / `0`；`endl`、`ends`、`flush` 可作为流操纵符。
 - `cin` 按空白分词，提供 `read_token()`、`read_tokens(n)`、`read_int()`、`read_float()`、`read_bool()`；EOF 抛 `EOFError`，解析失败抛 `ValueError`。
-- C++ 宿主代码中的 `cin >> x` 语法转译将在 C++ 宿主模式中由前端完成。
+- 原生 C++ 宿主直接使用标准 `std::cin` / `std::cout`；在 C++ 宿主中把 `cin >> x` / `cout << x` 风格转译到 Python 桥接仍在路线图中。
+- `hywpy.runtime.io` 已为 Python 侧桥接准备好输入输出基础实现。
 
 ## 项目结构
 
@@ -271,12 +319,13 @@ hywpy/
 │   ├── bridge/
 │   │   ├── marshalling.py      # 类型编组规则与校验
 │   │   ├── cpp_scan.py         # 顶层 C++ 函数签名扫描
-│   │   └── binding_gen.py      # 生成 pybind11 模块源码
+│   │   ├── binding_gen.py      # 生成 pybind11 模块源码（Python→C++）
+│   │   └── embed_gen.py        # 生成嵌入 Python 的 C++ 可执行源码（C++→Python）
 │   ├── backends/
-│   │   └── cpp_backend.py      # 调用 g++ 编译扩展模块
+│   │   └── cpp_backend.py      # 调用 g++ 编译扩展 / 可执行文件 / 纯 C++
 │   ├── runtime/
 │   │   └── io.py               # cout / cin / endl / ends / flush
-│   └── templates/              # Jinja2 模板（绑定代码、项目骨架）
+│   └── templates/              # Jinja2 模板（绑定代码、嵌入入口、项目骨架）
 └── tests/                      # 单元测试、编译集成测试、端到端测试
 ```
 
@@ -317,6 +366,8 @@ docs: rewrite README for hybrid toolchain
 - [x] pybind11 绑定代码生成、g++ 编译后端
 - [x] Python 入口生成、source map、内容哈希缓存
 - [x] `hywpy new / check / build / run`
-- [ ] C++ 宿主嵌入 Python（`pybind11::embed`）与运行时桥接
-- [ ] C++ `cin >> x` / `cout << x` 宿主转译、自定义异常映射
-- [ ] 更多纯 C++ 入口与打包产物
+- [x] C++ 宿主嵌入 Python（`pybind11::embed`，`py::call` / `.cast<T>()` / 迭代）
+- [x] 纯 C++ `.cpp` 的检查、编译、运行与缓存
+- [ ] C++ 宿主中的 `cin >> x` / `cout << x` 语法转译、自定义异常映射
+- [ ] `[bridge]` 的 GIL / 异常策略接入生成代码
+- [ ] 更多打包产物与发行方式
