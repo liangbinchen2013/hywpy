@@ -5,7 +5,13 @@ import sys
 
 import pytest
 
-from hywpy.builder import build_module, check_module, prepare_pure_python
+from hywpy.builder import (
+    build_cpp_executable,
+    build_module,
+    check_cpp_host,
+    check_module,
+    prepare_pure_python,
+)
 from hywpy.errors import HywpyError
 from hywpy.frontend.interpolation import interpolate_module
 from hywpy.frontend.parser import parse
@@ -172,3 +178,136 @@ def test_build_module_compiles_and_runs_hybrid_program(tmp_path):
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.splitlines() == ["7", "50"]
+
+
+CPP_HOST_SOURCE = """\
+#include <iostream>
+#include <vector>
+
+python '''
+def process(data):
+    return sorted(data, reverse=True)
+
+def scale(x):
+    return x * $N
+'''
+
+const int N = 10;
+
+int main() {
+    std::vector<int> v{3, 1, 4, 1, 5};
+    auto result = py::call("process", v);
+    for (int x : result) std::cout << x << " ";
+    std::cout << std::endl;
+    std::cout << py::call("scale", 5).cast<int>() << std::endl;
+    return 0;
+}
+"""
+
+
+def test_check_cpp_host_interpolates_and_renames_main(tmp_path):
+    source = _write(tmp_path, "host.hywpy", CPP_HOST_SOURCE)
+
+    result = check_cpp_host(source)
+
+    assert "return x * 10" in result.embed.embedded_script
+    assert result.embed.host_main_params == 0
+    assert "int hywpy_host_main()" in result.embed.cpp_source
+    assert "return x * 10" in result.embed.cpp_source
+    assert {path.name for path in tmp_path.iterdir()} == {"host.hywpy"}
+
+
+def test_check_cpp_host_reports_embedded_python_syntax_error(tmp_path):
+    source = _write(
+        tmp_path,
+        "bad.hywpy",
+        "python '''\ndef broken(:\n    pass\n'''\nint main() { return 0; }\n",
+    )
+    with pytest.raises(HywpyError) as excinfo:
+        check_cpp_host(source)
+    error = excinfo.value
+    assert error.code == "E1002"
+    assert error.span is not None
+    assert error.span.line == 2
+    assert error.span.source_line == "def broken(:"
+    assert error.hint is not None and "Python" in error.hint
+    diagnostic = error.format()
+    assert "bad.hywpy:2:" in diagnostic
+    assert "^" in diagnostic
+
+
+def test_check_cpp_host_reports_interpolation_error(tmp_path):
+    source = _write(
+        tmp_path,
+        "bad_var.hywpy",
+        "python '''\nx = $MISSING\n'''\nint main() { return 0; }\n",
+    )
+    with pytest.raises(HywpyError) as excinfo:
+        check_cpp_host(source)
+    error = excinfo.value
+    assert error.code == "E2001"
+    assert (error.span.line, error.span.column, error.span.length) == (2, 5, len("$MISSING"))
+
+
+def test_check_cpp_host_missing_main_reports_e5001(tmp_path):
+    source = _write(tmp_path, "lib.hywpy", "python '''\nx = 1\n'''\nint helper() { return 1; }\n")
+    with pytest.raises(HywpyError) as excinfo:
+        check_cpp_host(source)
+    assert excinfo.value.code == "E5001"
+    assert "main()" in excinfo.value.message
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_build_cpp_executable_runs_and_reuses_cache(tmp_path):
+    source = _write(tmp_path, "host.hywpy", CPP_HOST_SOURCE)
+    cache = tmp_path / "cache"
+
+    first = build_cpp_executable(source, output_dir=tmp_path / "out1", cache_dir=cache)
+    assert first.compiled is not None
+    assert first.cache_hit is False
+    assert first.executable_path.is_file()
+    assert first.cpp_source_path.read_text(encoding="utf-8") == (
+        first.check.embed.cpp_source if first.check is not None else ""
+    )
+    completed = subprocess.run(
+        [str(first.executable_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines() == ["5 4 3 1 1 ", "50"]
+
+    second = build_cpp_executable(source, output_dir=tmp_path / "out2", cache_dir=cache)
+    assert second.cache_hit is True
+    assert second.compiled is None
+    assert second.check is None
+    assert second.executable_path.parent == tmp_path / "out2"
+    assert second.executable_path.is_file()
+    assert "return x * 10" in second.embedded_script
+    hit = subprocess.run(
+        [str(second.executable_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert hit.returncode == 0, hit.stderr
+    assert hit.stdout.splitlines() == ["5 4 3 1 1 ", "50"]
+
+    source.write_text(
+        CPP_HOST_SOURCE.replace("const int N = 10;", "const int N = 20;"), encoding="utf-8"
+    )
+    third = build_cpp_executable(source, output_dir=tmp_path / "out3", cache_dir=cache)
+    assert third.cache_hit is False
+    assert third.cache_key != second.cache_key
+    changed = subprocess.run(
+        [str(third.executable_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert changed.returncode == 0, changed.stderr
+    assert changed.stdout.splitlines() == ["5 4 3 1 1 ", "100"]

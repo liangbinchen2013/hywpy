@@ -8,8 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hywpy import __version__
-from hywpy.backends.cpp_backend import CompileResult, compile_extension
+from hywpy.backends.cpp_backend import (
+    CompileResult,
+    ExecutableResult,
+    compile_executable,
+    compile_extension,
+)
 from hywpy.bridge.binding_gen import BindingResult, generate_bindings
+from hywpy.bridge.embed_gen import EmbedResult, generate_embedded_executable
 from hywpy.cache import compute_cache_key, restore_build, store_build
 from hywpy.codegen import GeneratedPython, dump_source_map, generate_python_entry
 from hywpy.config import ProjectConfig
@@ -48,6 +54,100 @@ class BuildResult:
     cache_hit: bool
     cache_key: str | None
     check: CheckResult | None = None
+
+
+@dataclass(frozen=True)
+class CppCheckResult:
+    """Validated C++-host frontend/embed state without writing artifacts."""
+
+    source_path: Path
+    module: Module
+    interpolated: Mapping[EmbedBlock, str]
+    embed: EmbedResult
+
+
+@dataclass(frozen=True)
+class CppBuildResult:
+    """Artifacts written to disk by :func:`build_cpp_executable`."""
+
+    source_path: Path
+    output_dir: Path
+    executable_path: Path
+    cpp_source_path: Path
+    embedded_script: str
+    compiled: ExecutableResult | None
+    cache_hit: bool
+    cache_key: str | None
+    check: CppCheckResult | None = None
+
+
+def check_cpp_host(source_path: str | Path) -> CppCheckResult:
+    """Parse, interpolate and validate a C++-host module's embedded Python."""
+    path = Path(source_path)
+    module = parse_file(path, host="cpp")
+    interpolated = interpolate_module(module)
+    _validate_embedded_python(module, interpolated)
+    embed = generate_embedded_executable(module, block_codes=interpolated)
+    return CppCheckResult(
+        source_path=path,
+        module=module,
+        interpolated=interpolated,
+        embed=embed,
+    )
+
+
+def build_cpp_executable(
+    source_path: str | Path,
+    *,
+    output_dir: str | Path,
+    config: ProjectConfig | None = None,
+    cache_dir: str | Path | None = None,
+) -> CppBuildResult:
+    """Compile a C++-host module into an executable embedding Python blocks."""
+    path = Path(source_path)
+    out_dir = Path(output_dir)
+    source_bytes = _read_source_bytes(path)
+    base_dir = (
+        config.root if config is not None and config.root is not None else path.resolve().parent
+    )
+    program_name = path.stem or "hywpy_program"
+    cache_key: str | None = None
+    if cache_dir is not None:
+        cache_root = Path(cache_dir)
+        cache_key = compute_cache_key(
+            source_path=path,
+            source_bytes=source_bytes,
+            config=config,
+            base_dir=base_dir,
+            module_name=program_name,
+            host="cpp",
+        )
+        cached = _restore_cached_cpp_build(cache_root, cache_key, out_dir, path, program_name)
+        if cached is not None:
+            return cached
+
+    check = check_cpp_host(path)
+    compiled = compile_executable(
+        check.embed.cpp_source,
+        program_name=program_name,
+        output_dir=out_dir,
+        cpp=config.cpp if config is not None else None,
+        base_dir=base_dir,
+    )
+    result = CppBuildResult(
+        source_path=path,
+        output_dir=out_dir,
+        executable_path=compiled.output_path,
+        cpp_source_path=compiled.source_path,
+        embedded_script=check.embed.embedded_script,
+        compiled=compiled,
+        cache_hit=False,
+        cache_key=cache_key,
+        check=check,
+    )
+    if cache_dir is not None and cache_key is not None:
+        _store_cached_cpp_build(Path(cache_dir), cache_key, result)
+    return result
 
 
 def check_module(source_path: str | Path) -> CheckResult:
@@ -290,12 +390,96 @@ def _identity_line_map(source: str) -> tuple[int, ...]:
     return tuple(range(1, line_count + 1))
 
 
+def _validate_embedded_python(module: Module, block_codes: Mapping[EmbedBlock, str]) -> None:
+    """Compile embedded Python blocks and map syntax errors to original lines."""
+    for block in module.blocks_for("python"):
+        code = block_codes.get(block, block.code)
+        try:
+            compile(code, module.source_path, "exec")
+        except SyntaxError as exc:
+            relative_line = exc.lineno or 1
+            original_line = block.code_line + relative_line - 1
+            offset = exc.offset or 1
+            column = block.code_column + offset - 1 if relative_line == 1 else offset
+            length = 1
+            if (
+                exc.end_lineno == relative_line
+                and exc.end_offset is not None
+                and exc.end_offset > offset
+            ):
+                length = exc.end_offset - offset
+            raise HywpyError(
+                "E1002",
+                f"Python 语法错误: {exc.msg}",
+                hint="请检查嵌入的 Python 代码的冒号、括号和缩进",
+                span=SourceSpan(
+                    file=module.source_path,
+                    line=original_line,
+                    column=column,
+                    length=length,
+                    source_line=module.source_line(original_line),
+                ),
+            ) from exc
+
+
+def _store_cached_cpp_build(cache_root: Path, key: str, result: CppBuildResult) -> None:
+    files: dict[str, Path] = {
+        result.cpp_source_path.name: result.cpp_source_path,
+        result.executable_path.name: result.executable_path,
+    }
+    manifest: dict[str, object] = {
+        "hywpy": __version__,
+        "host": "cpp",
+        "executable": result.executable_path.name,
+        "embedded_script": result.embedded_script,
+    }
+    store_build(cache_root, key, files=files, manifest=manifest)
+
+
+def _restore_cached_cpp_build(
+    cache_root: Path,
+    key: str,
+    out_dir: Path,
+    source_path: Path,
+    program_name: str,
+) -> CppBuildResult | None:
+    manifest = restore_build(cache_root, key, out_dir)
+    if manifest is None:
+        return None
+    executable_name = manifest.get("executable")
+    embedded_script = manifest.get("embedded_script")
+    if (
+        not isinstance(executable_name, str)
+        or not executable_name
+        or not isinstance(embedded_script, str)
+    ):
+        return None
+    executable_path = out_dir / executable_name
+    if not executable_path.is_file():
+        return None
+    return CppBuildResult(
+        source_path=source_path,
+        output_dir=out_dir,
+        executable_path=executable_path,
+        cpp_source_path=out_dir / f"{program_name}.cpp",
+        embedded_script=embedded_script,
+        compiled=None,
+        cache_hit=True,
+        cache_key=key,
+        check=None,
+    )
+
+
 __all__ = [
     "ENTRY_FILENAME",
     "SOURCE_MAP_FILENAME",
     "BuildResult",
     "CheckResult",
+    "CppBuildResult",
+    "CppCheckResult",
+    "build_cpp_executable",
     "build_module",
+    "check_cpp_host",
     "check_module",
     "prepare_pure_python",
     "read_python_source",
