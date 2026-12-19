@@ -4,16 +4,52 @@ from __future__ import annotations
 
 import argparse
 import platform
+import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
 
 from hywpy import __version__
+from hywpy.backends.cpp_backend import CompileResult
+from hywpy.bridge.binding_gen import render_template
+from hywpy.builder import build_module, check_module, prepare_pure_python
+from hywpy.codegen import GeneratedPython, dump_source_map
+from hywpy.config import (
+    CONFIG_FILENAME,
+    Host,
+    ProjectConfig,
+    find_config,
+    load_config,
+    resolve_host,
+)
+from hywpy.errors import HywpyError
+
+
+def _unsupported_cpp_host() -> HywpyError:
+    return HywpyError(
+        "E3005",
+        "C++ 宿主模式尚未实现（C++ 调用 Python 的嵌入桥接）",
+        hint=(
+            "当前版本支持 Python 宿主 .hywpy（Python 调用 C++）；"
+            '请使用 host="python" 或 --host=python'
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class _BuiltTarget:
+    entry_path: Path
+    source_map_path: Path
+    generated: GeneratedPython
+    compiled: CompileResult | None
+    exported_names: tuple[str, ...]
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hywpy",
-        description="hywpy: an enhanced Python experience.",
+        description="hywpy: 将 g++ 与 Python 缝合在一起的混合编程工具链。",
     )
     parser.add_argument(
         "-V",
@@ -23,7 +59,33 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", metavar="command")
 
-    subparsers.add_parser("info", help="show environment information").set_defaults(func=_cmd_info)
+    info = subparsers.add_parser("info", help="显示运行环境信息")
+    info.set_defaults(func=_cmd_info)
+
+    new = subparsers.add_parser("new", help="创建一个新的 hywpy 项目骨架")
+    new.add_argument("name", help="项目目录名")
+    new.set_defaults(func=_cmd_new)
+
+    check = subparsers.add_parser("check", help="检查源码的语法与桥接类型")
+    check.add_argument("file", help="源文件路径（.hywpy / .py）")
+    check.add_argument("--host", choices=("cpp", "python", "mixed"), default=None)
+    check.set_defaults(func=_cmd_check)
+
+    build = subparsers.add_parser("build", help="构建混合模块及其 C++ 扩展")
+    build.add_argument("file", help="源文件路径（.hywpy / .py）")
+    build.add_argument("-o", "--output", default=None, help="输出目录")
+    build.add_argument("--host", choices=("cpp", "python", "mixed"), default=None)
+    build.set_defaults(func=_cmd_build)
+
+    run = subparsers.add_parser("run", help="构建并运行源文件")
+    run.add_argument("--host", choices=("cpp", "python", "mixed"), default=None)
+    run.add_argument("file", help="源文件路径（.hywpy / .py）")
+    run.add_argument(
+        "script_args",
+        nargs=argparse.REMAINDER,
+        help="传递给被运行脚本的参数（写在文件路径之后）",
+    )
+    run.set_defaults(func=_cmd_run)
 
     return parser
 
@@ -36,6 +98,152 @@ def _cmd_info(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_new(args: argparse.Namespace) -> int:
+    target = Path(args.name)
+    if target.exists():
+        raise HywpyError(
+            "E3006",
+            f"目标路径已存在: {target}",
+            hint="请换一个项目名，或先删除已有目录",
+        )
+    name = target.name or target.resolve().name
+    try:
+        target.mkdir(parents=True)
+        include_dir = target / "include"
+        include_dir.mkdir()
+        (include_dir / ".gitkeep").write_text("", encoding="utf-8")
+        (target / CONFIG_FILENAME).write_text(
+            render_template("project_hyproj.toml.j2", name=name),
+            encoding="utf-8",
+            newline="\n",
+        )
+        (target / "main.hywpy").write_text(
+            render_template("project_main.hywpy.j2", name=name),
+            encoding="utf-8",
+            newline="\n",
+        )
+    except OSError as exc:
+        raise HywpyError("E3006", f"无法创建项目目录 {target}: {exc}") from exc
+
+    print(f"已创建项目 '{name}'：{target.resolve()}")
+    print(f"  cd {target}")
+    print("  hywpy run main.hywpy")
+    return 0
+
+
+def _cmd_check(args: argparse.Namespace) -> int:
+    source = Path(args.file)
+    config, host = _resolve_target(source, args.host)
+    kind = _classify(host, source)
+    if kind == "pure-python":
+        prepare_pure_python(source)
+        print(f"检查通过: {source}")
+        return 0
+    result = check_module(source)
+    count = len(result.bindings.exported_names)
+    print(f"检查通过: {source}（导出 {count} 个 C++ 函数）")
+    return 0
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    source = Path(args.file)
+    config, host = _resolve_target(source, args.host)
+    out_dir = Path(args.output) if args.output is not None else _default_build_dir(source, config)
+    target = _build_target(source, out_dir, config, host)
+    print(f"已构建: {source} -> {target.entry_path}")
+    if target.compiled is not None:
+        print(f"扩展模块: {target.compiled.output_path}")
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    source = Path(args.file)
+    config, host = _resolve_target(source, args.host)
+    kind = _classify(host, source)
+    if kind == "pure-python":
+        command = [sys.executable, str(source), *args.script_args]
+    else:
+        target = _build_target(source, _default_run_dir(source, config), config, host)
+        command = [sys.executable, str(target.entry_path), *args.script_args]
+    try:
+        completed = subprocess.run(command, check=False)
+    except OSError as exc:
+        raise HywpyError(
+            "E3005",
+            f"无法启动 Python 解释器: {exc}",
+            hint="请检查 Python 解释器路径是否有效",
+        ) from exc
+    return completed.returncode
+
+
+def _resolve_target(source: Path, cli_host: str | None) -> tuple[ProjectConfig | None, Host]:
+    config_path = find_config(source)
+    config = load_config(config_path) if config_path is not None else None
+    host = resolve_host(source, cli_host=cli_host, config=config)
+    return config, host
+
+
+def _classify(host: Host, source: Path) -> str:
+    if host == "cpp":
+        raise _unsupported_cpp_host()
+    if source.suffix.lower() == ".py":
+        return "pure-python"
+    return "hybrid"
+
+
+def _base_dir(source: Path, config: ProjectConfig | None) -> Path:
+    if config is not None and config.root is not None:
+        return config.root
+    return source.resolve().parent
+
+
+def _default_build_dir(source: Path, config: ProjectConfig | None) -> Path:
+    return _base_dir(source, config) / "build" / source.stem
+
+
+def _default_run_dir(source: Path, config: ProjectConfig | None) -> Path:
+    return _base_dir(source, config) / ".hywpycache" / "build" / source.stem
+
+
+def _build_target(
+    source: Path,
+    out_dir: Path,
+    config: ProjectConfig | None,
+    host: Host,
+) -> _BuiltTarget:
+    kind = _classify(host, source)
+    if kind == "pure-python":
+        generated = prepare_pure_python(source)
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            entry_path = out_dir / "main.py"
+            source_map_path = out_dir / "main.py.map"
+            entry_path.write_text(generated.source, encoding="utf-8", newline="\n")
+            source_map_path.write_text(
+                dump_source_map(generated, source_path=str(source)),
+                encoding="utf-8",
+                newline="\n",
+            )
+        except OSError as exc:
+            raise HywpyError("E3005", f"无法写入构建产物到 {out_dir}: {exc}") from exc
+        return _BuiltTarget(
+            entry_path=entry_path,
+            source_map_path=source_map_path,
+            generated=generated,
+            compiled=None,
+            exported_names=(),
+        )
+
+    result = build_module(source, output_dir=out_dir, config=config)
+    return _BuiltTarget(
+        entry_path=result.entry_path,
+        source_map_path=result.source_map_path,
+        generated=result.check.generated,
+        compiled=result.compiled,
+        exported_names=result.check.bindings.exported_names,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the hywpy command-line interface."""
     parser = _build_parser()
@@ -43,7 +251,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not hasattr(args, "func"):
         parser.print_help()
         return 0
-    return args.func(args)
+    try:
+        return int(args.func(args))
+    except HywpyError as exc:
+        print(exc.format(), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

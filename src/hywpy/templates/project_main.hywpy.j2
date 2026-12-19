@@ -1,0 +1,21 @@
+# {{ name }}：由 hywpy new 生成
+# 运行: hywpy run main.hywpy
+
+cpp '''
+#include <algorithm>
+#include <functional>
+#include <vector>
+
+std::vector<int> sort_desc(std::vector<int> values) {
+    std::sort(values.begin(), values.end(), std::greater<int>());
+    return values;
+}
+
+int add(int a, int b) {
+    return a + b;
+}
+'''
+
+data = [3, 1, 4, 1, 5]
+print(add(3, 4))        # 7
+print(sort_desc(data))  # [5, 4, 3, 1, 1]

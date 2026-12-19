@@ -1,0 +1,18 @@
+[project]
+name = "{{ name }}"
+mode = "mixed"
+host = "python"
+
+[cpp]
+standard = "c++17"
+compiler = "g++"
+flags = ["-O2", "-Wall"]
+includes = ["./include"]
+
+[python]
+version = ">=3.10"
+packages = []
+
+[bridge]
+exceptions = "propagate"
+gil = "auto"
