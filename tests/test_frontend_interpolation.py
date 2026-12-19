@@ -8,8 +8,10 @@ from hywpy.errors import HywpyError
 from hywpy.frontend import parse
 from hywpy.frontend.interpolation import (
     HostBindings,
+    collect_cpp_bindings,
     collect_python_bindings,
     format_cpp_literal,
+    format_python_literal,
     interpolate_module,
 )
 
@@ -145,8 +147,101 @@ def test_undeclared_colon_like_text_is_left_alone() -> None:
     assert interpolate_module(module)[block] == block.code
 
 
-def test_cpp_host_blocks_are_not_interpolated_yet() -> None:
-    source = "python '''\nvalue = $X\n'''\nint main() { return 0; }\n"
+def test_collect_cpp_bindings_parses_literal_declarations() -> None:
+    bindings = collect_cpp_bindings(
+        "#include <string>\n"
+        "// const int IGNORED = 1;\n"
+        "const int N = 10;\n"
+        "constexpr double RATE = 1.5;\n"
+        "static const bool FLAG = true;\n"
+        'const std::string NAME = "hywpy\\n";\n'
+        "unsigned long BIG = 42UL;\n"
+        "int HEX = 0x10;\n"
+        "const double FROM_INT = 3;\n"
+        "int COMPUTED = N + 1;\n"
+        "int f() { int LOCAL = 7; return LOCAL; }\n"
+    )
+    assert bindings.literals == {
+        "N": 10,
+        "RATE": 1.5,
+        "FLAG": True,
+        "NAME": "hywpy\n",
+        "BIG": 42,
+        "HEX": 16,
+        "FROM_INT": 3.0,
+    }
+    assert "COMPUTED" in bindings.declared
+    assert "COMPUTED" not in bindings.literals
+    assert "IGNORED" not in bindings.declared
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, "True"),
+        (False, "False"),
+        (42, "42"),
+        (-7, "-7"),
+        (1.5, "1.5"),
+        ("hy\u4e2d'x", '"hy\u4e2d\'x"'),
+    ],
+)
+def test_format_python_literal(value: bool | int | float | str, expected: str) -> None:
+    assert format_python_literal(value) == expected
+
+
+def test_cpp_host_interpolates_literals_into_python_block() -> None:
+    source = (
+        "const int N = 10;\n"
+        "constexpr double RATE = 1.5;\n"
+        'const std::string NAME = "hywpy";\n'
+        "const bool FLAG = true;\n"
+        "python '''\n"
+        "def scale(x):\n"
+        "    return x * $N * $RATE\n"
+        "def label():\n"
+        "    return $NAME + ('!' if $FLAG else '')\n"
+        "'''\n"
+        "int main() { return 0; }\n"
+    )
     module = parse(source, filename="host.hywpy", host="cpp")
-    result = interpolate_module(module)
-    assert result == {module.blocks[0]: module.blocks[0].code}
+    (block,) = module.blocks
+    assert interpolate_module(module) == {
+        block: (
+            "\n"
+            "def scale(x):\n"
+            "    return x * 10 * 1.5\n"
+            "def label():\n"
+            "    return 'hywpy' + ('!' if True else '')\n"
+        )
+    }
+
+
+def test_cpp_host_interpolation_reports_e2001_and_e2002() -> None:
+    module = parse(
+        "int value = compute();\n"
+        "python '''\n"
+        "result = $value + $missing\n"
+        "'''\n"
+        "int main() { return 0; }\n",
+        filename="host.hywpy",
+        host="cpp",
+    )
+    with pytest.raises(HywpyError) as excinfo:
+        interpolate_module(module)
+    assert excinfo.value.code == "E2002"
+    assert excinfo.value.span is not None
+    assert (excinfo.value.span.line, excinfo.value.span.column) == (3, 10)
+
+    module = parse(
+        "python '''\nresult = $missing\n'''\nint main() { return 0; }\n",
+        filename="host.hywpy",
+        host="cpp",
+    )
+    with pytest.raises(HywpyError) as excinfo:
+        interpolate_module(module)
+    error = excinfo.value
+    assert error.code == "E2001"
+    assert error.hint is not None and "C++" in error.hint
+    assert error.span is not None
+    assert (error.span.file, error.span.line, error.span.column) == ("host.hywpy", 2, 10)

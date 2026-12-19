@@ -3,8 +3,10 @@
 from hywpy.frontend.ast_nodes import EmbedBlock, HostCode, Module, ModuleItem
 from hywpy.frontend.interpolation import (
     HostBindings,
+    collect_cpp_bindings,
     collect_python_bindings,
     format_cpp_literal,
+    format_python_literal,
     interpolate_block,
     interpolate_module,
 )
@@ -19,8 +21,10 @@ __all__ = [
     "Module",
     "ModuleItem",
     "SplitResult",
+    "collect_cpp_bindings",
     "collect_python_bindings",
     "format_cpp_literal",
+    "format_python_literal",
     "interpolate_block",
     "interpolate_module",
     "parse",

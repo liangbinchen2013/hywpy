@@ -14,6 +14,32 @@ LiteralValue = bool | int | float | str
 _INTERPOLATION_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*)")
 _NOT_LITERAL = object()
 
+_CPP_TYPES = (
+    r"unsigned\s+long\s+long|unsigned\s+long|unsigned\s+int|unsigned\s+short|"
+    r"long\s+long|long\s+int|long|int|short|double|float|bool|std::string|string"
+)
+_CPP_DECL_RE = re.compile(
+    rf"^[ \t]*(?:(?:static|inline)\s+)?(?:(?:const|constexpr)\s+)*"
+    rf"(?P<type>{_CPP_TYPES})[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]*=",
+    re.MULTILINE,
+)
+_CPP_NUMBER_RE = re.compile(
+    r"[+-]?(?:0[xX][0-9A-Fa-f]+|(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)[fFlLuU]*"
+)
+_CPP_STRING_ESCAPES = {
+    "\\": "\\",
+    '"': '"',
+    "'": "'",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "0": "\0",
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "v": "\v",
+}
+
 
 @dataclass(frozen=True)
 class HostBindings:
@@ -100,23 +126,196 @@ def format_cpp_literal(value: LiteralValue) -> str:
     raise TypeError(f"unsupported literal type: {type(value).__name__}")
 
 
+def _mask_cpp_noncode(code: str) -> str:
+    """Blank C++ comments and string literals while preserving newlines/offsets."""
+    chars = list(code)
+    length = len(code)
+    index = 0
+    while index < length:
+        char = code[index]
+        if char == "/" and index + 1 < length and code[index + 1] == "/":
+            while index < length and code[index] != "\n":
+                chars[index] = " "
+                index += 1
+            continue
+        if char == "/" and index + 1 < length and code[index + 1] == "*":
+            while index < length:
+                if code[index] == "*" and index + 1 < length and code[index + 1] == "/":
+                    chars[index] = chars[index + 1] = " "
+                    index += 2
+                    break
+                if code[index] != "\n":
+                    chars[index] = " "
+                index += 1
+            continue
+        if char in {'"', "'"}:
+            quote = char
+            chars[index] = " "
+            index += 1
+            while index < length:
+                current = code[index]
+                if current == "\\" and index + 1 < length:
+                    if code[index] != "\n":
+                        chars[index] = " "
+                    if code[index + 1] != "\n":
+                        chars[index + 1] = " "
+                    index += 2
+                    continue
+                if current == quote:
+                    chars[index] = " "
+                    index += 1
+                    break
+                if current == "\n":
+                    break
+                chars[index] = " "
+                index += 1
+            continue
+        index += 1
+    return "".join(chars)
+
+
+def _parse_cpp_string(code: str, start: int) -> tuple[str, int] | None:
+    """Parse a double-quoted C++ string literal starting at ``start``."""
+    if start >= len(code) or code[start] != '"':
+        return None
+    out: list[str] = []
+    index = start + 1
+    while index < len(code):
+        char = code[index]
+        if char == '"':
+            return "".join(out), index + 1
+        if char == "\n":
+            return None
+        if char == "\\":
+            if index + 1 >= len(code):
+                return None
+            escaped = code[index + 1]
+            if escaped in _CPP_STRING_ESCAPES:
+                out.append(_CPP_STRING_ESCAPES[escaped])
+                index += 2
+                continue
+            return None
+        out.append(char)
+        index += 1
+    return None
+
+
+def _parse_cpp_literal(code: str, start: int, type_name: str) -> tuple[LiteralValue, int] | None:
+    """Parse a literal initializer whose declaration type is ``type_name``."""
+    index = start
+    while index < len(code) and code[index] in " \t\r\n":
+        index += 1
+    normalized = " ".join(type_name.split())
+    if normalized == "bool":
+        for keyword, value in (("true", True), ("false", False)):
+            if code.startswith(keyword, index) and not code[index + len(keyword) :].startswith(
+                ("_",) + tuple("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+            ):
+                rest = code[index + len(keyword) :].lstrip(" \t\r\n")
+                if rest.startswith(";"):
+                    return value, index + len(keyword)
+        return None
+    if normalized in ("std::string", "string"):
+        parsed = _parse_cpp_string(code, index)
+        if parsed is None:
+            return None
+        value, end = parsed
+        if code[end:].lstrip(" \t\r\n").startswith(";"):
+            return value, end
+        return None
+    if normalized in ("float", "double") or normalized.endswith(("int", "long", "short")):
+        match = _CPP_NUMBER_RE.match(code, index)
+        if match is None:
+            return None
+        token = match.group(0)
+        rest = code[match.end() :].lstrip(" \t\r\n")
+        if not rest.startswith(";"):
+            return None
+        if normalized in ("float", "double"):
+            try:
+                return float(token.rstrip("fFlL")), match.end()
+            except ValueError:
+                return None
+        digits = token.rstrip("uUlL").lstrip("+")
+        try:
+            if digits.lower().startswith(("0x", "-0x")):
+                return int(digits, 16), match.end()
+            return int(digits, 10), match.end()
+        except ValueError:
+            return None
+    return None
+
+
+def collect_cpp_bindings(source: str) -> HostBindings:
+    """Collect top-level literal declarations from C++ host code.
+
+    Supports ``const``/``constexpr``/``static`` declarations of integer,
+    floating point, bool and ``std::string`` literals. Non-literal initializers
+    are recorded in ``declared`` so interpolation reports them as non-constant.
+    """
+    masked = _mask_cpp_noncode(source)
+    literals: dict[str, LiteralValue] = {}
+    declared: set[str] = set()
+    for match in _CPP_DECL_RE.finditer(masked):
+        name = match.group("name")
+        declared.add(name)
+        parsed = _parse_cpp_literal(source, match.end(), match.group("type"))
+        if parsed is None:
+            literals.pop(name, None)
+        else:
+            literals[name] = parsed[0]
+    return HostBindings(literals=literals, declared=frozenset(declared))
+
+
+def format_python_literal(value: LiteralValue) -> str:
+    """Render a C++ host literal as a Python expression."""
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, str):
+        return repr(value)
+    raise TypeError(f"unsupported literal type: {type(value).__name__}")
+
+
 def interpolate_module(
     module: Module,
     *,
     bindings: HostBindings | None = None,
 ) -> dict[EmbedBlock, str]:
-    """Return each embed block mapped to its code after ``$var`` substitution.
+    """Return each embed block mapped to its code after ``$var`` substitution."""
+    if module.host == "python":
+        host_bindings = (
+            bindings if bindings is not None else collect_python_bindings(module.host_code)
+        )
+        formatter = format_cpp_literal
+        undeclared_hint = "请先在宿主 Python 代码顶层为它赋一个字面量，例如 N = 10"
+    else:
+        host_bindings = bindings if bindings is not None else collect_cpp_bindings(module.host_code)
+        formatter = format_python_literal
+        undeclared_hint = "请先在宿主 C++ 代码顶层为它定义字面量常量，例如 const int N = 10;"
+    return {
+        block: interpolate_block(
+            block,
+            module,
+            host_bindings,
+            formatter=formatter,
+            undeclared_hint=undeclared_hint,
+        )
+        for block in module.blocks
+    }
 
-    Only Python-host modules support interpolation in v0.1; other modules get
-    their block code returned unchanged.
-    """
-    if module.host != "python":
-        return {block: block.code for block in module.blocks}
-    host_bindings = bindings if bindings is not None else collect_python_bindings(module.host_code)
-    return {block: interpolate_block(block, module, host_bindings) for block in module.blocks}
 
-
-def interpolate_block(block: EmbedBlock, module: Module, bindings: HostBindings) -> str:
+def interpolate_block(
+    block: EmbedBlock,
+    module: Module,
+    bindings: HostBindings,
+    *,
+    formatter=format_cpp_literal,
+    undeclared_hint: str = "请先在宿主代码顶层为它赋一个字面量，例如 N = 10",
+) -> str:
     """Substitute ``$name`` references in a single embed block."""
 
     def replace(match: re.Match[str]) -> str:
@@ -128,7 +327,7 @@ def interpolate_block(block: EmbedBlock, module: Module, bindings: HostBindings)
                 match,
                 code="E2001",
                 message=f"未声明的宿主变量 '{name}'",
-                hint="请先在宿主代码顶层为它赋一个字面量，例如 N = 10",
+                hint=undeclared_hint,
             )
         if name not in bindings.literals:
             raise _interpolation_error(
@@ -139,7 +338,7 @@ def interpolate_block(block: EmbedBlock, module: Module, bindings: HostBindings)
                 message=f"插值变量 '{name}' 不是字面量",
                 hint="$var 仅支持 int / float / str / bool 字面量，请在编译期确定其值",
             )
-        return format_cpp_literal(bindings.literals[name])
+        return formatter(bindings.literals[name])
 
     return _INTERPOLATION_RE.sub(replace, block.code)
 
@@ -166,8 +365,10 @@ def _interpolation_error(
 
 __all__ = [
     "HostBindings",
+    "collect_cpp_bindings",
     "collect_python_bindings",
     "format_cpp_literal",
+    "format_python_literal",
     "interpolate_block",
     "interpolate_module",
 ]
