@@ -18,6 +18,7 @@ from hywpy.backends import (
     build_compile_command,
     build_executable_command,
     build_native_command,
+    check_cpp_source,
     check_source_file,
     compile_executable,
     compile_extension,
@@ -540,3 +541,14 @@ def test_gpp_checks_compiles_and_runs_pure_cpp(tmp_path: Path) -> None:
         check_source_file(broken, base_dir=tmp_path)
     assert excinfo.value.code == "E5001"
     assert "C++ 编译失败" in excinfo.value.message
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ is not available")
+def test_gpp_checks_generated_pybind_source(tmp_path: Path) -> None:
+    command = check_cpp_source("#include <pybind11/pybind11.h>\nint ok() { return 1; }\n")
+    assert "-fsyntax-only" in command
+
+    with pytest.raises(HywpyError) as excinfo:
+        check_cpp_source("int broken() { return missing_name; }\n", base_dir=tmp_path)
+    assert excinfo.value.code == "E5001"
+    assert "missing_name" in excinfo.value.message

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -206,6 +207,37 @@ def syntax_check_command(
     command.extend(_pure_include_flags(cpp_config, base=base))
     command.extend(["-fsyntax-only", str(source_path)])
     return command
+
+
+def check_cpp_source(
+    cpp_source: str,
+    *,
+    cpp: CppConfig | None = None,
+    base_dir: Path | str | None = None,
+    platform: str | None = None,
+) -> tuple[str, ...]:
+    """Syntax-check generated pybind11 C++ source without keeping artifacts."""
+    cpp_config = cpp or CppConfig()
+    platform_name = sys.platform if platform is None else platform
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+    compiler = _require_compiler(cpp_config)
+    with tempfile.TemporaryDirectory(prefix="hywpy-check-") as temp_dir:
+        source_path = Path(temp_dir) / "generated.cpp"
+        source_path.write_text(cpp_source, encoding="utf-8")
+        command: list[str] = [compiler, f"-std={cpp_config.standard}"]
+        command.extend(cpp_config.flags)
+        command.extend(
+            _include_flags(cpp_config, base=base, pybind11_include=None, python_include=None)
+        )
+        if platform_name == "win32":
+            command.append("-static")
+        command.extend(["-fsyntax-only", str(source_path)])
+        _run_compiler(
+            command,
+            compiler_name=cpp_config.compiler,
+            source_path=source_path,
+        )
+    return tuple(command)
 
 
 def _require_compiler(cpp_config: CppConfig) -> str:
@@ -411,6 +443,7 @@ __all__ = [
     "build_compile_command",
     "build_executable_command",
     "build_native_command",
+    "check_cpp_source",
     "check_source_file",
     "compile_executable",
     "compile_extension",
