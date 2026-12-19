@@ -209,6 +209,83 @@ def test_check_uses_hyproj_cpp_host(tmp_path, capsys):
     assert "嵌入 1 个 Python 代码块" in capsys.readouterr().out
 
 
+@requires_gpp
+def test_check_pure_cpp_valid(tmp_path, capsys):
+    source = tmp_path / "native.cpp"
+    source.write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    assert main(["check", str(source)]) == 0
+
+    out = capsys.readouterr().out
+    assert "检查通过" in out
+    assert "C++ 源文件" in out
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["native.cpp"]
+
+
+def test_check_pure_cpp_missing_file(tmp_path, capsys):
+    source = tmp_path / "missing.cpp"
+
+    assert main(["check", str(source)]) == 1
+
+    err = capsys.readouterr().err
+    assert "error[E3001]" in err
+    assert "源文件不存在" in err
+
+
+def test_check_pure_cpp_missing_compiler(tmp_path, capsys):
+    source = tmp_path / "native.cpp"
+    source.write_text("int main() { return 0; }\n", encoding="utf-8")
+    (tmp_path / ".hyproj").write_text(
+        '[cpp]\ncompiler = "definitely-not-a-compiler++"\n',
+        encoding="utf-8",
+    )
+
+    assert main(["check", str(source)]) == 1
+
+    err = capsys.readouterr().err
+    assert "error[E5002]" in err
+    assert "找不到 C++ 编译器" in err
+
+
+@requires_gpp
+def test_e2e_pure_cpp_run_and_build(tmp_path, capsys):
+    source = tmp_path / "app.cpp"
+    source.write_text(
+        "#include <iostream>\n"
+        "int main(int argc, char** argv) {\n"
+        '    std::cout << "hello " << (argc > 1 ? argv[1] : "nobody") << std::endl;\n'
+        "    return argc > 2 ? 3 : 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    ran = _run_cli(tmp_path, "run", str(source), "world", "fail")
+
+    assert ran.returncode == 3, ran.stderr
+    assert ran.stdout.strip() == "hello world"
+    assert (tmp_path / ".hywpycache").is_dir()
+
+    out = tmp_path / "dist"
+    built = _run_cli(tmp_path, "build", str(source), "-o", str(out))
+
+    assert built.returncode == 0, built.stderr
+    assert "已构建" in built.stdout
+    assert "可执行文件" in built.stdout
+    executable = out / f"app{executable_suffix()}"
+    assert executable.is_file()
+
+    direct = subprocess.run(
+        [str(executable), "direct"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert direct.returncode == 0, direct.stderr
+    assert direct.stdout.strip() == "hello direct"
+
+
 def test_build_writes_entry_and_source_map(tmp_path, capsys):
     source = tmp_path / "plain.hywpy"
     source.write_text("print('hello')\n", encoding="utf-8")

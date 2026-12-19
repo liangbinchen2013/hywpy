@@ -15,8 +15,10 @@ from hywpy.bridge.binding_gen import render_template
 from hywpy.builder import (
     build_cpp_executable,
     build_module,
+    build_native_cpp,
     check_cpp_host,
     check_module,
+    check_native_cpp,
     prepare_pure_python,
 )
 from hywpy.cache import CACHE_DIRNAME
@@ -30,14 +32,6 @@ from hywpy.config import (
     resolve_host,
 )
 from hywpy.errors import HywpyError
-
-
-def _unsupported_pure_cpp() -> HywpyError:
-    return HywpyError(
-        "E3005",
-        "纯 C++ 源文件模式尚未实现",
-        hint="请使用 .hywpy C++ 宿主文件，或用 --host=python 指定 Python 宿主",
-    )
 
 
 @dataclass(frozen=True)
@@ -149,7 +143,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"检查通过: {source}（嵌入 {count} 个 Python 代码块）")
         return 0
     if kind == "pure-cpp":
-        raise _unsupported_pure_cpp()
+        check_native_cpp(source, config=config)
+        print(f"检查通过: {source}（C++ 源文件）")
+        return 0
     result = check_module(source)
     count = len(result.bindings.exported_names)
     print(f"检查通过: {source}（导出 {count} 个 C++ 函数）")
@@ -182,8 +178,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
     kind = _classify(host, source)
     if kind == "pure-python":
         command = [sys.executable, str(source), *args.script_args]
-    elif kind == "pure-cpp":
-        raise _unsupported_pure_cpp()
     else:
         target = _build_target(
             source,
@@ -289,7 +283,20 @@ def _build_target(
             exported_names=(),
         )
     if kind == "pure-cpp":
-        raise _unsupported_pure_cpp()
+        native_result = build_native_cpp(
+            source,
+            output_dir=out_dir,
+            config=config,
+            cache_dir=cache_dir,
+        )
+        return _BuiltTarget(
+            entry_path=None,
+            source_map_path=None,
+            generated=None,
+            extension_path=None,
+            executable_path=native_result.executable_path,
+            exported_names=(),
+        )
 
     result = build_module(source, output_dir=out_dir, config=config, cache_dir=cache_dir)
     return _BuiltTarget(
