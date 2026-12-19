@@ -225,6 +225,35 @@ def test_template_can_be_rendered_directly() -> None:
     assert "PYBIND11_MODULE(m, m)" in rendered
 
 
+def test_block_codes_override_embedded_source_for_interpolation() -> None:
+    module = parse(
+        "N = 10\ncpp '''\nint scale(int x) { return x * $N; }\n'''\n",
+        filename="interp.hywpy",
+    )
+    (block,) = module.blocks_for("cpp")
+    result = generate_bindings(module, block_codes={block: "int scale(int x) { return x * 10; }\n"})
+    assert result.exported_names == ("scale",)
+    assert "return x * 10;" in result.cpp_source
+    assert "$N" not in result.cpp_source
+
+
+def test_block_codes_override_keeps_error_offsets_on_original_code() -> None:
+    module = parse(
+        "cpp '''\nint bad(int* p) { return 0; }\n'''\n",
+        filename="interp_err.hywpy",
+    )
+    (block,) = module.blocks_for("cpp")
+    with pytest.raises(HywpyError) as excinfo:
+        generate_bindings(module, block_codes={block: "int bad(int* p) { return 12345; }\n"})
+    assert excinfo.value.code == "E4001"
+    assert excinfo.value.span is not None
+    assert (excinfo.value.span.line, excinfo.value.span.column, excinfo.value.span.length) == (
+        2,
+        9,
+        4,
+    )
+
+
 def test_scan_functions_is_reexported_from_bridge() -> None:
     decls = scan_functions("int one() { return 1; }")
     assert [decl.name for decl in decls] == ["one"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -48,12 +49,19 @@ def render_template(template_name: str, **context: object) -> str:
     return _environment().get_template(template_name).render(**context)
 
 
-def generate_bindings(module: Module, *, module_name: str = DEFAULT_MODULE_NAME) -> BindingResult:
+def generate_bindings(
+    module: Module,
+    *,
+    module_name: str = DEFAULT_MODULE_NAME,
+    block_codes: Mapping[EmbedBlock, str] | None = None,
+) -> BindingResult:
     """Generate a pybind11 extension module for the C++ blocks in ``module``.
 
     Every top-level (or namespace-qualified) function definition in a C++ block
     is validated and exported. Unsupported signatures raise ``HywpyError`` with
-    a source span pointing into the original ``.hywpy`` file.
+    a source span pointing into the original ``.hywpy`` file. ``block_codes``
+    optionally overrides the embedded code (e.g. after ``$var`` interpolation)
+    while diagnostics still use the original block offsets.
     """
     blocks = module.blocks_for("cpp")
     if not blocks:
@@ -65,10 +73,13 @@ def generate_bindings(module: Module, *, module_name: str = DEFAULT_MODULE_NAME)
     block_views: list[dict[str, str]] = []
 
     for block in blocks:
+        embedded_code = block.code
+        if block_codes is not None:
+            embedded_code = block_codes.get(block, embedded_code)
         block_views.append(
             {
                 "location": f"{module.source_path}:{block.code_line}",
-                "code": block.code,
+                "code": embedded_code,
             }
         )
         for decl in scan_functions(block.code):
