@@ -5,23 +5,30 @@ build-backend = "hatchling.build"
 [project]
 name = "hywpy"
 dynamic = ["version"]
-description = "An enhanced Python experience: friendlier tooling and batteries included."
+description = "C++ x Python hybrid language system: g++ and CPython stitched together in one project."
 readme = "README.md"
 requires-python = ">=3.10"
-keywords = ["python", "enhanced", "cli", "tooling"]
+keywords = ["python", "cpp", "hybrid", "ffi", "pybind11"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: C++",
     "Typing :: Typed",
 ]
 
-dependencies = []
+dependencies = [
+    "jinja2>=3.1",
+    "lark>=1.1",
+    "pybind11>=2.13",
+    "tomli>=2.0; python_version < '3.11'",
+]
 
 [project.optional-dependencies]
 dev = [
     "build>=1.2",
     "pytest>=8.0",
+    "pytest-cov>=5.0",
     "ruff>=0.6",
 ]
 
