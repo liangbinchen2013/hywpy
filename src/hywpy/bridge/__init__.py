@@ -8,6 +8,11 @@ from hywpy.bridge.binding_gen import (
     render_template,
 )
 from hywpy.bridge.cpp_scan import FunctionDecl, Param, scan_functions
+from hywpy.bridge.embed_gen import (
+    HOST_ENTRY_NAME,
+    EmbedResult,
+    generate_embedded_executable,
+)
 from hywpy.bridge.marshalling import (
     MARSHALLING_TABLE,
     MarshallingRule,
@@ -20,13 +25,16 @@ from hywpy.bridge.marshalling import (
 
 __all__ = [
     "DEFAULT_MODULE_NAME",
+    "HOST_ENTRY_NAME",
     "MARSHALLING_TABLE",
     "TEMPLATES_DIR",
     "BindingResult",
+    "EmbedResult",
     "FunctionDecl",
     "MarshallingRule",
     "Param",
     "generate_bindings",
+    "generate_embedded_executable",
     "normalize_cpp_type",
     "python_type_of",
     "render_template",
