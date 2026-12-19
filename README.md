@@ -1,15 +1,21 @@
 # hywpy
 
-Python 增强版（hywpy）：在标准 Python 之上提供更顺手的工具与体验。
+hywpy 是把 **g++ 与 Python 缝合在一起**的混合编程工具链：在 `.hywpy` 文件里同时编写 Python 宿主代码和 C++ 嵌入代码，hywpy 自动生成 pybind11 绑定、调用 g++ 编译扩展，并在编译期完成类型校验、`$变量` 插值与源码行号映射。
 
-> 项目处于早期搭建阶段，核心增强能力将在后续迭代中逐步加入。
+- 不修改 g++ / CPython
+- Python 调用 C++：`cpp '''...'''` 块自动导出为 Python 函数
+- 详细的 rustc 风格中文诊断（错误码、文件行列、源码片段、插入符、修复提示）
+
+> 当前版本 `0.1.0` 已打通 **Python 宿主 + C++ 嵌入**（`hywpy new/run/build/check`）。
+> C++ 宿主嵌入 Python（`python '''...'''`）以及纯 C++ 入口仍在路线图中，见 [docs/technical-design.md](docs/technical-design.md)。
 
 ## 环境要求
 
 - Python 3.10+
-- Git
+- g++（支持 C++17，能编译 Python 扩展；Windows 推荐 MSYS2 UCRT64 g++ 搭配官方 MSVC Python）
+- Git（开发）
 
-## 快速开始
+## 安装
 
 ```bash
 python -m venv .venv
@@ -17,49 +23,300 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
+开发依赖包含 `pytest`、`pytest-cov`、`ruff`、`build`；运行依赖为 `lark`、`pybind11`、`jinja2`、`tomli`（Python < 3.11）。
+
+## 快速开始
+
+```bash
+hywpy new demo
+cd demo
+hywpy run main.hywpy
+```
+
+输出：
+
+```text
+7
+[5, 4, 3, 1, 1]
+```
+
+`hywpy new` 会生成：
+
+```text
+demo/
+├── .hyproj
+├── main.hywpy
+└── include/
+```
+
+## 混合源码 `.hywpy`
+
+在 Python 宿主代码中用 `cpp '''...'''`（或 `cpp """..."""`）嵌入 C++，块内顶层函数会被自动校验并导出为 Python 函数：
+
+```python
+# main.hywpy
+import math
+
+cpp '''
+#include <algorithm>
+#include <functional>
+#include <vector>
+
+std::vector<int> sort_desc(std::vector<int> values) {
+    std::sort(values.begin(), values.end(), std::greater<int>());
+    return values;
+}
+
+int add(int a, int b) { return a + b; }
+'''
+
+data = [3, 1, 4, 1, 5]
+print(add(3, 4))        # 7
+print(sort_desc(data))  # [5, 4, 3, 1, 1]
+```
+
+嵌入块由 Lark 按行首的 `cpp '''` 起始，以成对的 `'''` / `"""` 结束；支持多行代码与缩进块。
+
+### 类型编组
+
+函数参数与返回值必须可跨语言转换，否则报 `E4001` 并定位到原始 `.hywpy` 行列：
+
+| C++ 类型 | Python 类型 |
+|---|---|
+| `int` / `long` / `long long` 等整数类型 | `int` |
+| `float` / `double` | `float` |
+| `bool` | `bool` |
+| `std::string` | `str` |
+| `std::vector<T>` | `list` |
+| `std::map<K, V>`（键为整数、`bool` 或 `std::string`） | `dict` |
+| `std::tuple<...>` | `tuple` |
+| `std::optional<T>` | `T \| None` |
+
+- 参数支持按值以及 `const T` / `const T&`；返回值支持按值或 `void`。
+- 指针、非 const 引用、右值引用、自定义类（v0.2）等会被拒绝，并提示手动编写 pybind11 绑定。
+- `main` 函数不会导出；同名函数重复导出（含重载）与默认参数会报 `E4003`，需重命名或手写绑定。
+- 当前 C++ 块中只有顶层函数声明会生成绑定，`namespace` 内的函数也可识别并限定导出。
+
+### 编译期 `$var` 插值
+
+宿主代码顶层的字面量赋值（`int` / `float` / `str` / `bool`）可在 C++ 块中用 `$变量名` 引用，编译期完成替换：
+
+```python
+N = 10
+RATE = 2.5
+NAME = "hywpy"
+
+cpp '''
+int scale(int x) { return x * $N; }
+double rate() { return $RATE; }
+const char* name() { return $NAME; }
+'''
+
+print(scale(5))  # 50
+print(rate())    # 2.5
+print(name())    # hywpy
+```
+
+- 字符串会转义为 C++ 双引号字面量，`bool` 生成 `true` / `false`。
+- 变量未在宿主顶层声明 → `E2001`；已声明但不是字面量（例如函数调用结果）→ `E2002`。
+- 插值是文本替换，请放在表达式位置使用（例如 `return $NAME;`，不要写成 `"$NAME"`）。
+
+## CLI 用法
+
 ```bash
 hywpy --version
 hywpy info
-python -m hywpy info
+hywpy new <name>
+hywpy check <file> [--host cpp|python|mixed]
+hywpy build <file> [-o <dir>] [--host cpp|python|mixed]
+hywpy run [--host cpp|python|mixed] <file> [args...]
 ```
+
+| 命令 | 行为 |
+|---|---|
+| `hywpy new <name>` | 创建项目骨架（`.hyproj`、`main.hywpy`、`include/`） |
+| `hywpy check <file>` | 解析、插值、类型校验、Python 语法检查；不写任何产物 |
+| `hywpy build <file>` | 生成 `main.py`、`main.py.map`、`_hywpy_ext.cpp` 并调用 g++ 编译扩展；默认输出到 `build/<文件名>/`，`-o` 可覆盖 |
+| `hywpy run <file>` | 构建后立即用当前 Python 解释器执行入口；默认产物在 `.hywpycache/build/<文件名>/`，`args...` 传给脚本 |
+| `hywpy info` | 显示 hywpy / Python / 平台信息 |
+
+补充：
+
+- 纯 Python 文件（`.py`）也可直接 `check` / `build` / `run`：`run` 直接执行原文件，`build` 输出带恒等行号映射的入口。
+- 构建成功后可进入产物目录运行 `python main.py`（确保扩展与 `main.py` 同目录）。
+- `--host` 优先级：命令行 `--host` > `.hyproj` 的 `mode` / `host` > 文件扩展名（`.cpp` → cpp，`.py` → python，`.hywpy` → 混合模式，默认宿主 python）。
+
+### 缓存
+
+`build` 与 `run` 会按「源文件内容 + 有效 `.hyproj` 配置 + hywpy 版本 + Python 扩展后缀 + 模块名」计算内容哈希，把产物缓存到项目根目录的 `.hywpycache/<hash>/`。命中缓存时直接恢复产物并跳过 g++ 编译；源码或配置变化会自动生成新缓存条目。缓存目录已加入 `.gitignore`。
+
+### 源码映射
+
+生成的 `main.py` 尽量保持宿主代码原始行号：第一个 C++ 块被替换为 `from _hywpy_ext import <导出函数...>` 及等量空行，其余块替换为等量空行，因此 Python 代码里的 traceback 行号与 `.hywpy` 原文一致。`main.py.map` 记录每一生成行对应的原始行号：
+
+```json
+{
+  "version": 1,
+  "source": "main.hywpy",
+  "lines": [1, 2, 3, 4, 5, 6, 7]
+}
+```
+
+## 项目配置 `.hyproj`
+
+查找规则：从源文件所在目录向上逐级查找 `.hyproj`。示例：
+
+```toml
+[project]
+name = "demo"
+mode = "mixed"          # cpp | python | mixed
+host = "python"         # mixed 模式下的入口宿主
+
+[cpp]
+standard = "c++17"
+compiler = "g++"
+flags = ["-O2", "-Wall"]
+includes = ["./include"]
+
+[python]
+version = ">=3.10"
+packages = []
+
+[bridge]
+exceptions = "propagate"   # propagate | wrap
+gil = "auto"               # auto | manual
+```
+
+- `[cpp].flags` 会传给 g++；`[cpp].includes` 的相对路径相对于 `.hyproj` 所在目录解析。
+- 未知配置项、类型错误、非法取值会报 `E3003`；配置无法读取或 TOML 语法错误报 `E3002`。
+- `[python]` 与 `[bridge]` 字段已可解析，供后续嵌入模式与异常/GIL 策略使用。
+
+## 错误诊断
+
+错误输出到 stderr，采用 rustc 风格：
+
+```text
+error[E4001]: 不支持的跨语言类型 'int*'（函数 'get' 的返回类型）: 指针无法自动转换
+  --> main.hywpy:2:1
+   |
+ 2 | int* get() { return nullptr; }
+   | ^^^^
+   |
+   = 提示: 指针需要在 pybind11 中手动编写绑定（例如 return_value_policy::reference）
+```
+
+| 错误码 | 含义 |
+|---|---|
+| `E1001` | 未预期的字符 / token（Lark 解析失败、嵌入块缺少结束符） |
+| `E1002` | Python 宿主代码语法错误（行列已从生成入口映射回原文） |
+| `E2001` | 未声明的 `$变量` 插值 |
+| `E2002` | `$变量` 不是字面量，无法在编译期确定值 |
+| `E3001` | 源文件不存在或无法读取 |
+| `E3002` | 配置文件不存在 / 无法解析 |
+| `E3003` | 配置项非法或取值无效 |
+| `E3004` | 无法根据扩展名判断宿主语言 |
+| `E3005` | 不支持的运行模式（如尚在路线图中的 C++ 宿主模式）或产物写入失败 |
+| `E3006` | 项目骨架目录已存在或无法创建 |
+| `E4001` | 不支持的跨语言类型（指针、引用、自定义类型等） |
+| `E4003` | 重复导出函数名 / 不支持重载自动绑定 / 默认参数 |
+| `E5001` | g++ 编译失败 |
+| `E5002` | 找不到或无法启动 C++ 编译器 |
+
+示例：验证错误不会生成任何产物：
+
+```bash
+hywpy check main.hywpy
+hywpy run main.hywpy
+```
+
+## 运行时兼容层
+
+`hywpy.runtime` 提供 C++ 风格的 I/O 兼容层，当前可供 Python 代码直接使用：
+
+```python
+from hywpy.runtime import cin, cout, endl, flush
+
+cout << "hello" << " " << 42 << endl
+name = cin.read_token()
+age = cin.read_int()
+```
+
+- `cout << x` 支持链式输出，`bool` 按 C++ 默认格式输出为 `1` / `0`；`endl`、`ends`、`flush` 可作为流操纵符。
+- `cin` 按空白分词，提供 `read_token()`、`read_tokens(n)`、`read_int()`、`read_float()`、`read_bool()`；EOF 抛 `EOFError`，解析失败抛 `ValueError`。
+- C++ 宿主代码中的 `cin >> x` 语法转译将在 C++ 宿主模式中由前端完成。
 
 ## 项目结构
 
-```
+```text
 hywpy/
-├── pyproject.toml      # 打包、依赖与工具配置
-├── src/hywpy/          # 源码（src 布局）
-│   ├── __init__.py     # 版本号
-│   ├── __main__.py     # python -m hywpy 入口
-│   ├── cli.py          # 命令行接口
-│   └── py.typed        # 类型标记
-└── tests/              # 测试
+├── pyproject.toml              # hatchling 打包、依赖、ruff / pytest 配置
+├── README.md
+├── docs/
+│   └── technical-design.md     # 技术设计文档（v0.2 草案）
+├── src/hywpy/
+│   ├── __init__.py             # 版本号（动态读取）
+│   ├── __main__.py             # python -m hywpy 入口
+│   ├── cli.py                  # new / check / build / run / info
+│   ├── builder.py              # check / build 流程编排、语法映射
+│   ├── codegen.py              # 生成 Python 入口与 source map
+│   ├── cache.py                # 内容哈希缓存（.hywpycache）
+│   ├── config.py               # .hyproj 解析与宿主语言解析
+│   ├── errors.py               # 错误码与 rustc 风格诊断格式化
+│   ├── frontend/
+│   │   ├── grammar.lark        # Lark 语法（单一事实来源）
+│   │   ├── parser.py           # 解析为 Module / HostCode / EmbedBlock
+│   │   ├── splitter.py         # 按语言拆分宿主片段与嵌入块
+│   │   ├── ast_nodes.py        # AST 节点
+│   │   └── interpolation.py    # $var 编译期插值
+│   ├── bridge/
+│   │   ├── marshalling.py      # 类型编组规则与校验
+│   │   ├── cpp_scan.py         # 顶层 C++ 函数签名扫描
+│   │   └── binding_gen.py      # 生成 pybind11 模块源码
+│   ├── backends/
+│   │   └── cpp_backend.py      # 调用 g++ 编译扩展模块
+│   ├── runtime/
+│   │   └── io.py               # cout / cin / endl / ends / flush
+│   └── templates/              # Jinja2 模板（绑定代码、项目骨架）
+└── tests/                      # 单元测试、编译集成测试、端到端测试
 ```
 
 ## 开发
 
 ```bash
 ruff check .
-ruff format .
+ruff format --check .
 pytest
-```
-
-构建分发包：
-
-```bash
+pytest --cov=hywpy --cov-report=term-missing
 python -m build
 ```
 
-产物位于 `dist/`。
+- 测试包括前端解析/插值、类型编组、绑定生成、g++ 真实编译并导入扩展、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
+- 当前整体行覆盖率约 93%（目标 ≥ 80%）。
 
-## 提交约定
+## Git 提交约定
 
-使用 Conventional Commits 风格，小步提交：
+遵循 [docs/technical-design.md](docs/technical-design.md) 第 15 节：小步原子提交、每个提交自洽且通过测试、新功能附带测试，使用 Conventional Commits：
 
-- `feat:` 新功能
-- `fix:` 修复
-- `test:` 测试
-- `docs:` 文档
-- `build:` 构建与依赖
-- `chore:` 杂项
-- `style:` 格式调整
+```text
+feat(frontend): interpolate host literals into embed blocks
+feat(bridge): generate pybind11 module source
+feat(backend): compile pybind11 extensions with g++
+feat(codegen): generate Python entry with source map
+feat(cli): add new, check, build and run commands
+feat(cache): cache build artifacts by content hash
+test(e2e): ...
+docs: rewrite README for hybrid toolchain
+```
+
+## 路线图
+
+- [x] 项目脚手架、依赖、CLI 骨架
+- [x] `.hyproj` 配置解析与宿主语言推断
+- [x] Lark 前端、嵌入块解析与拆分
+- [x] 类型编组校验与 `$var` 编译期插值
+- [x] pybind11 绑定代码生成、g++ 编译后端
+- [x] Python 入口生成、source map、内容哈希缓存
+- [x] `hywpy new / check / build / run`
+- [ ] C++ 宿主嵌入 Python（`pybind11::embed`）与运行时桥接
+- [ ] C++ `cin >> x` / `cout << x` 宿主转译、自定义异常映射
+- [ ] 更多纯 C++ 入口与打包产物
