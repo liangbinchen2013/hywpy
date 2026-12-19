@@ -19,9 +19,19 @@ COMPILER_HINT = "请安装 g++ 并加入 PATH，或在 .hyproj 的 [cpp] compile
 
 @dataclass(frozen=True)
 class CompileResult:
-    """Artifacts and compiler invocation from a successful build."""
+    """Artifacts and compiler invocation from a successful extension build."""
 
     module_name: str
+    source_path: Path
+    output_path: Path
+    command: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExecutableResult:
+    """Artifacts and compiler invocation from a successful executable build."""
+
+    program_name: str
     source_path: Path
     output_path: Path
     command: tuple[str, ...]
@@ -33,6 +43,47 @@ def extension_suffix() -> str:
     if suffix:
         return str(suffix)
     return ".pyd" if sys.platform == "win32" else ".so"
+
+
+def executable_suffix(platform_name: str | None = None) -> str:
+    """Return the platform suffix for native executables."""
+    current = sys.platform if platform_name is None else platform_name
+    return ".exe" if current == "win32" else ""
+
+
+def _include_flags(
+    cpp_config: CppConfig,
+    *,
+    base: Path,
+    pybind11_include: str | None,
+    python_include: str | None,
+) -> list[str]:
+    include = pybind11.get_include() if pybind11_include is None else pybind11_include
+    python_inc = sysconfig.get_path("include") if python_include is None else python_include
+    flags = ["-I", include, "-I", python_inc]
+    for include_dir in cpp_config.includes:
+        path = Path(include_dir)
+        if not path.is_absolute():
+            path = base / path
+        flags.extend(["-I", str(path.resolve())])
+    return flags
+
+
+def _python_link_flags(platform_name: str, *, version: str | None = None) -> list[str]:
+    version_text = (
+        f"{sys.version_info.major}{sys.version_info.minor}" if version is None else version
+    )
+    flags: list[str] = []
+    if platform_name == "win32":
+        libs_dir = Path(sys.base_prefix) / "libs"
+        if libs_dir.is_dir():
+            flags.extend(["-L", str(libs_dir)])
+    else:
+        lib_dir = sysconfig.get_config_var("LIBDIR")
+        if lib_dir and Path(str(lib_dir)).is_dir():
+            flags.extend(["-L", str(lib_dir)])
+    flags.append(f"-lpython{version_text}")
+    return flags
 
 
 def build_compile_command(
@@ -49,8 +100,6 @@ def build_compile_command(
     """Build the compiler command line for a pybind11 extension module."""
     cpp_config = cpp or CppConfig()
     platform_name = sys.platform if platform is None else platform
-    include = pybind11.get_include() if pybind11_include is None else pybind11_include
-    python_inc = sysconfig.get_path("include") if python_include is None else python_include
     base = Path(base_dir) if base_dir is not None else Path.cwd()
 
     command: list[str] = [compiler, "-shared"]
@@ -60,37 +109,56 @@ def build_compile_command(
             command.extend(["-undefined", "dynamic_lookup"])
     command.append(f"-std={cpp_config.standard}")
     command.extend(cpp_config.flags)
-    command.extend(["-I", include, "-I", python_inc])
-    for include_dir in cpp_config.includes:
-        path = Path(include_dir)
-        if not path.is_absolute():
-            path = base / path
-        command.extend(["-I", str(path.resolve())])
+    command.extend(
+        _include_flags(
+            cpp_config,
+            base=base,
+            pybind11_include=pybind11_include,
+            python_include=python_include,
+        )
+    )
     if platform_name == "win32":
         command.append("-static")
     command.extend([str(source_path), "-o", str(output_path)])
     if platform_name == "win32":
-        libs_dir = Path(sys.base_prefix) / "libs"
-        if libs_dir.is_dir():
-            command.extend(["-L", str(libs_dir)])
-        version = f"{sys.version_info.major}{sys.version_info.minor}"
-        command.append(f"-lpython{version}")
+        command.extend(_python_link_flags(platform_name))
     return command
 
 
-def compile_extension(
-    cpp_source: str,
+def build_executable_command(
+    source_path: Path | str,
+    output_path: Path | str,
     *,
-    module_name: str,
-    output_dir: Path | str,
+    compiler: str,
     cpp: CppConfig | None = None,
     base_dir: Path | str | None = None,
-) -> CompileResult:
-    """Write ``cpp_source`` and compile it into an importable extension module."""
+    pybind11_include: str | None = None,
+    python_include: str | None = None,
+    platform: str | None = None,
+) -> list[str]:
+    """Build the compiler command line for an executable embedding Python."""
     cpp_config = cpp or CppConfig()
-    out_dir = Path(output_dir)
+    platform_name = sys.platform if platform is None else platform
     base = Path(base_dir) if base_dir is not None else Path.cwd()
 
+    command: list[str] = [compiler, f"-std={cpp_config.standard}"]
+    command.extend(cpp_config.flags)
+    command.extend(
+        _include_flags(
+            cpp_config,
+            base=base,
+            pybind11_include=pybind11_include,
+            python_include=python_include,
+        )
+    )
+    if platform_name == "win32":
+        command.append("-static")
+    command.extend([str(source_path), "-o", str(output_path)])
+    command.extend(_python_link_flags(platform_name))
+    return command
+
+
+def _require_compiler(cpp_config: CppConfig) -> str:
     compiler = shutil.which(cpp_config.compiler)
     if compiler is None:
         raise HywpyError(
@@ -98,19 +166,16 @@ def compile_extension(
             f"找不到 C++ 编译器: {cpp_config.compiler}",
             hint=COMPILER_HINT,
         )
+    return compiler
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    source_path = (out_dir / f"{module_name}.cpp").resolve()
-    output_path = (out_dir / f"{module_name}{extension_suffix()}").resolve()
-    source_path.write_text(cpp_source, encoding="utf-8")
 
-    command = build_compile_command(
-        source_path,
-        output_path,
-        compiler=compiler,
-        cpp=cpp_config,
-        base_dir=base,
-    )
+def _run_compiler(
+    command: list[str],
+    *,
+    compiler_name: str,
+    source_path: Path,
+    output_path: Path,
+) -> None:
     try:
         completed = subprocess.run(
             command,
@@ -122,7 +187,7 @@ def compile_extension(
     except OSError as exc:
         raise HywpyError(
             "E5002",
-            f"无法启动 C++ 编译器 '{cpp_config.compiler}': {exc}",
+            f"无法启动 C++ 编译器 '{compiler_name}': {exc}",
             hint=COMPILER_HINT,
         ) from exc
 
@@ -143,8 +208,81 @@ def compile_extension(
             hint=f"请检查编译器命令: {' '.join(command)}",
         )
 
+
+def compile_extension(
+    cpp_source: str,
+    *,
+    module_name: str,
+    output_dir: Path | str,
+    cpp: CppConfig | None = None,
+    base_dir: Path | str | None = None,
+) -> CompileResult:
+    """Write ``cpp_source`` and compile it into an importable extension module."""
+    cpp_config = cpp or CppConfig()
+    out_dir = Path(output_dir)
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+
+    compiler = _require_compiler(cpp_config)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    source_path = (out_dir / f"{module_name}.cpp").resolve()
+    output_path = (out_dir / f"{module_name}{extension_suffix()}").resolve()
+    source_path.write_text(cpp_source, encoding="utf-8")
+
+    command = build_compile_command(
+        source_path,
+        output_path,
+        compiler=compiler,
+        cpp=cpp_config,
+        base_dir=base,
+    )
+    _run_compiler(
+        command,
+        compiler_name=cpp_config.compiler,
+        source_path=source_path,
+        output_path=output_path,
+    )
     return CompileResult(
         module_name=module_name,
+        source_path=source_path,
+        output_path=output_path,
+        command=tuple(command),
+    )
+
+
+def compile_executable(
+    cpp_source: str,
+    *,
+    program_name: str,
+    output_dir: Path | str,
+    cpp: CppConfig | None = None,
+    base_dir: Path | str | None = None,
+) -> ExecutableResult:
+    """Write ``cpp_source`` and compile it into a native executable."""
+    cpp_config = cpp or CppConfig()
+    out_dir = Path(output_dir)
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+
+    compiler = _require_compiler(cpp_config)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    source_path = (out_dir / f"{program_name}.cpp").resolve()
+    output_path = (out_dir / f"{program_name}{executable_suffix()}").resolve()
+    source_path.write_text(cpp_source, encoding="utf-8")
+
+    command = build_executable_command(
+        source_path,
+        output_path,
+        compiler=compiler,
+        cpp=cpp_config,
+        base_dir=base,
+    )
+    _run_compiler(
+        command,
+        compiler_name=cpp_config.compiler,
+        source_path=source_path,
+        output_path=output_path,
+    )
+    return ExecutableResult(
+        program_name=program_name,
         source_path=source_path,
         output_path=output_path,
         command=tuple(command),
@@ -154,7 +292,11 @@ def compile_extension(
 __all__ = [
     "COMPILER_HINT",
     "CompileResult",
+    "ExecutableResult",
     "build_compile_command",
+    "build_executable_command",
+    "compile_executable",
     "compile_extension",
+    "executable_suffix",
     "extension_suffix",
 ]

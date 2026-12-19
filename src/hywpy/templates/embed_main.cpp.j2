@@ -107,8 +107,8 @@ namespace py = pybind11;
 {{ host_code }}
 
 int main(int argc, char** argv) {
+    py::scoped_interpreter guard{};
     try {
-        py::scoped_interpreter guard{};
         py::object main_module = py::module_::import("__main__");
         py::object ns = main_module.attr("__dict__");
         py::exec({{ script_literal }}, ns);
