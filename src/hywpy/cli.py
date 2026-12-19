@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import platform
+import re
+import runpy
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -32,6 +34,9 @@ from hywpy.config import (
     resolve_host,
 )
 from hywpy.errors import HywpyError
+from hywpy.frontend import has_inline_python_defs
+
+_PYTHON_BLOCK_RE = re.compile(r"(?m)^[ \t]*python[ \t]+(?:'''|\"\"\")")
 
 
 @dataclass(frozen=True)
@@ -138,8 +143,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"检查通过: {source}")
         return 0
     if kind == "hybrid-cpp":
-        result = check_cpp_host(source)
-        count = len(result.module.blocks_for("python"))
+        result = check_cpp_host(source, config=config, verify_cpp=True)
+        count = len(result.module.blocks_for("python")) + len(result.embed.inline_functions)
         print(f"检查通过: {source}（嵌入 {count} 个 Python 代码块）")
         return 0
     if kind == "pure-cpp":
@@ -177,7 +182,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     config, host = _resolve_target(source, args.host)
     kind = _classify(host, source)
     if kind == "pure-python":
-        command = [sys.executable, str(source), *args.script_args]
+        command = _python_command(source, args.script_args)
     else:
         target = _build_target(
             source,
@@ -190,7 +195,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             command = [str(target.executable_path), *args.script_args]
         else:
             assert target.entry_path is not None
-            command = [sys.executable, str(target.entry_path), *args.script_args]
+            command = _python_command(target.entry_path, args.script_args)
     try:
         completed = subprocess.run(command, check=False)
     except OSError as exc:
@@ -202,6 +207,36 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return completed.returncode
 
 
+def _python_command(script: Path, script_args: Sequence[str]) -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "_python", str(script), *script_args]
+    return [sys.executable, str(script), *script_args]
+
+
+def _run_python_script(script: Path, script_args: Sequence[str]) -> int:
+    script_dir = str(script.resolve().parent)
+    original_argv = sys.argv
+    original_path = list(sys.path)
+    sys.argv = [str(script), *script_args]
+    sys.path.insert(0, script_dir)
+    try:
+        runpy.run_path(str(script), run_name="__main__")
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            return 0
+        if isinstance(code, int):
+            return code
+        print(code, file=sys.stderr)
+        return 1
+    except OSError as exc:
+        raise HywpyError("E3001", f"无法读取源文件: {script}: {exc}") from exc
+    finally:
+        sys.argv = original_argv
+        sys.path[:] = original_path
+    return 0
+
+
 def _resolve_target(source: Path, cli_host: str | None) -> tuple[ProjectConfig | None, Host]:
     config_path = find_config(source)
     config = load_config(config_path) if config_path is not None else None
@@ -209,10 +244,20 @@ def _resolve_target(source: Path, cli_host: str | None) -> tuple[ProjectConfig |
     return config, host
 
 
+def _looks_like_hybrid_cpp(source: Path) -> bool:
+    try:
+        text = source.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return has_inline_python_defs(text) or _PYTHON_BLOCK_RE.search(text) is not None
+
+
 def _classify(host: Host, source: Path) -> str:
     suffix = source.suffix.lower()
     if host == "cpp":
-        return "hybrid-cpp" if suffix == ".hywpy" else "pure-cpp"
+        if suffix == ".hywpy" or _looks_like_hybrid_cpp(source):
+            return "hybrid-cpp"
+        return "pure-cpp"
     if suffix == ".py":
         return "pure-python"
     return "hybrid-python"
@@ -311,8 +356,18 @@ def _build_target(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the hywpy command-line interface."""
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "_python":
+        if len(raw_argv) < 2:
+            print("用法: hywpy _python <file> [args...]", file=sys.stderr)
+            return 2
+        try:
+            return _run_python_script(Path(raw_argv[1]), raw_argv[2:])
+        except HywpyError as exc:
+            print(exc.format(), file=sys.stderr)
+            return 1
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     if not hasattr(args, "func"):
         parser.print_help()
         return 0

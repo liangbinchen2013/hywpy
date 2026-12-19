@@ -409,3 +409,85 @@ def test_e2e_check_reports_diagnostic_to_stderr(tmp_path):
     assert "  --> " in result.stderr
     assert "^" in result.stderr
     assert "= 提示:" in result.stderr
+
+
+INLINE_DEF_CPP = """\
+#include <iostream>
+
+int main() {
+    def add(a, b):            // ← Python 的 def，C++ 不认识
+        return a + b
+    std::cout << add(3, 5);
+    return 0;
+}
+"""
+
+
+@requires_gpp
+def test_inline_python_def_in_cpp_file_is_autodetected(tmp_path, capsys):
+    source = tmp_path / "inline.cpp"
+    source.write_text(INLINE_DEF_CPP, encoding="utf-8")
+
+    assert main(["check", str(source)]) == 0
+    assert "嵌入 1 个 Python 代码块" in capsys.readouterr().out
+
+    result = _run_cli(tmp_path, "run", str(source))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "8"
+
+
+@requires_gpp
+def test_check_cpp_host_rejects_invalid_cpp(tmp_path, capsys):
+    source = tmp_path / "broken_cpp.hywpy"
+    source.write_text("int main() { return missing_symbol; }\n", encoding="utf-8")
+
+    assert main(["check", "--host", "cpp", str(source)]) == 1
+
+    err = capsys.readouterr().err
+    assert "error[E5001]" in err
+    assert "missing_symbol" in err
+
+
+def test_python_internal_command_runs_script(tmp_path):
+    (tmp_path / "helper.py").write_text("VALUE = 'ok'\n", encoding="utf-8")
+    script = tmp_path / "script.py"
+    script.write_text(
+        "import sys, helper\nprint(helper.VALUE, sys.argv[1])\n",
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, "_python", "script.py", "arg")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok arg"
+
+
+def test_python_internal_command_propagates_exit_code(tmp_path):
+    script = tmp_path / "exit.py"
+    script.write_text("raise SystemExit(3)\n", encoding="utf-8")
+
+    result = _run_cli(tmp_path, "_python", "exit.py")
+
+    assert result.returncode == 3
+
+
+def test_python_internal_command_is_hidden_from_help(capsys):
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    assert "_python" not in capsys.readouterr().out
+
+
+def test_frozen_run_uses_internal_python_command(tmp_path, monkeypatch):
+    script = tmp_path / "script.py"
+    script.write_text("print('hi')\n", encoding="utf-8")
+    captured: list[list[str]] = []
+
+    def fake_run(command, *, check=False):
+        captured.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr("hywpy.cli.subprocess.run", fake_run)
+
+    assert main(["run", str(script), "x"]) == 0
+    assert captured == [[sys.executable, "_python", str(script), "x"]]
