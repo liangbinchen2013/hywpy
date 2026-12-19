@@ -158,3 +158,86 @@ def test_header_line_numbers_are_preserved_for_host_code() -> None:
 
 def test_host_entry_name_constant() -> None:
     assert HOST_ENTRY_NAME == "hywpy_host_main"
+
+
+def test_inline_python_def_is_transpiled_with_wrapper() -> None:
+    module = _module(
+        "#include <iostream>\n"
+        "\n"
+        "int main() {\n"
+        "    def add(a, b):            // comment\n"
+        "        return a + b\n"
+        "    std::cout << add(3, 5);\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    result = generate_embedded_executable(module)
+    assert result.embedded_script == "def add(a, b):\n    return a + b\n"
+    assert len(result.inline_functions) == 1
+    assert result.inline_functions[0].name == "add"
+    assert result.inline_functions[0].line == 4
+    assert "template <typename... Args>\ninline hywpy_bridge::CallResult add(" in result.cpp_source
+    assert 'return pybind11::call("add", std::forward<Args>(args)...);' in result.cpp_source
+    host_part = result.cpp_source.split("namespace py = pybind11;\n", 1)[1]
+    host_lines = host_part.splitlines()
+    assert host_lines[1].startswith("template <typename... Args>")
+    host_before_engine = host_part.split("int main(int argc", 1)[0]
+    assert "def add" not in host_before_engine
+    assert "std::cout << add(3, 5);" in host_part
+    host_main_line = host_part.index("int hywpy_host_main() {")
+    assert host_main_line > host_part.index("CallResult add(")
+
+
+def test_inline_and_explicit_python_blocks_keep_source_order() -> None:
+    module = _module(
+        "python '''\nA = 1\n'''\n"
+        "int main() {\n"
+        "    def step(x):\n"
+        "        return x + A\n"
+        "    return 0;\n"
+        "}\n"
+        "python '''\nB = 2\n'''\n"
+    )
+    result = generate_embedded_executable(module)
+    assert result.embedded_script == "A = 1\n\ndef step(x):\n    return x + A\n\nB = 2\n"
+
+
+def test_inline_def_wrappers_are_deduplicated_and_skip_reserved_names() -> None:
+    module = _module(
+        "int main() {\n"
+        "    def add(a, b):\n"
+        "        return a + b\n"
+        "    def add(a, b):\n"
+        "        return a + b + 1\n"
+        "    def int(x):\n"
+        "        return x\n"
+        "    def main():\n"
+        "        return 0\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    result = generate_embedded_executable(module)
+    assert result.cpp_source.count("CallResult add(Args&&... args)") == 1
+    assert "CallResult int(" not in result.cpp_source
+    assert "CallResult main(" not in result.cpp_source
+    assert result.embedded_script.count("def add(") == 2
+
+
+def test_block_code_override_and_inline_def_keep_source_order() -> None:
+    module = _module(
+        "const int N = 3;\n"
+        "python '''\ndef scale(x):\n    return x * $N\n'''\n"
+        "int main() {\n"
+        "    def tick():\n"
+        "        return 1\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    (block,) = module.blocks
+    result = generate_embedded_executable(
+        module,
+        block_codes={block: "def scale(x):\n    return x * 3\n"},
+    )
+    assert result.embedded_script == (
+        "def scale(x):\n    return x * 3\n\ndef tick():\n    return 1\n"
+    )

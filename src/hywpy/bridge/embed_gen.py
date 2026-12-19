@@ -10,11 +10,109 @@ from hywpy.bridge.binding_gen import render_template
 from hywpy.bridge.cpp_scan import _mask_noncode
 from hywpy.errors import HywpyError
 from hywpy.frontend.ast_nodes import EmbedBlock, HostCode, Module
+from hywpy.frontend.inline_python import InlinePythonFunction, extract_inline_python
 
 HOST_ENTRY_NAME = "hywpy_host_main"
 RAW_DELIMITER_BASE = "HYWPY_PY"
 
 _MAIN_RE = re.compile(r"\bmain\s*\(")
+_CPP_RESERVED_NAMES = frozenset(
+    {
+        "alignas",
+        "alignof",
+        "and",
+        "and_eq",
+        "asm",
+        "auto",
+        "bitand",
+        "bitor",
+        "bool",
+        "break",
+        "case",
+        "catch",
+        "char",
+        "char8_t",
+        "char16_t",
+        "char32_t",
+        "class",
+        "compl",
+        "concept",
+        "const",
+        "consteval",
+        "constexpr",
+        "constinit",
+        "const_cast",
+        "continue",
+        "co_await",
+        "co_return",
+        "co_yield",
+        "decltype",
+        "default",
+        "delete",
+        "do",
+        "double",
+        "dynamic_cast",
+        "else",
+        "enum",
+        "explicit",
+        "export",
+        "extern",
+        "false",
+        "float",
+        "for",
+        "friend",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "main",
+        "mutable",
+        "namespace",
+        "new",
+        "noexcept",
+        "not",
+        "not_eq",
+        "nullptr",
+        "operator",
+        "or",
+        "or_eq",
+        "private",
+        "protected",
+        "public",
+        "register",
+        "reinterpret_cast",
+        "requires",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "static_assert",
+        "static_cast",
+        "struct",
+        "switch",
+        "template",
+        "this",
+        "thread_local",
+        "throw",
+        "true",
+        "try",
+        "typedef",
+        "typeid",
+        "typename",
+        "union",
+        "unsigned",
+        "using",
+        "virtual",
+        "void",
+        "volatile",
+        "wchar_t",
+        "while",
+        "xor",
+        "xor_eq",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -28,6 +126,7 @@ class EmbedResult:
     embedded_script: str
     cpp_source: str
     host_main_params: int
+    inline_functions: tuple[InlinePythonFunction, ...] = ()
 
 
 def generate_embedded_executable(
@@ -39,26 +138,55 @@ def generate_embedded_executable(
     if module.host != "cpp":
         raise ValueError("仅支持 C++ 宿主模块生成嵌入可执行程序")
 
-    python_blocks = module.blocks_for("python")
-    script_parts: list[str] = []
-    for block in python_blocks:
-        code = block_codes.get(block, block.code) if block_codes is not None else block.code
-        script_parts.append(code.strip("\n") + "\n")
-    embedded_script = "\n".join(script_parts)
+    raw_host_code = _host_code_with_gaps(module)
+    extraction = extract_inline_python(raw_host_code)
+    host_code = extraction.host_code
 
-    host_code = _host_code_with_gaps(module)
-    host_code, host_main_params = _rename_host_main(host_code)
+    script_parts: list[tuple[int, int, str]] = []
+    order = 0
+    for block in module.blocks_for("python"):
+        code = block_codes.get(block, block.code) if block_codes is not None else block.code
+        script_parts.append((block.span.line, order, code.strip("\n") + "\n"))
+        order += 1
+    for function in extraction.functions:
+        script_parts.append((function.line, order, function.code.strip("\n") + "\n"))
+        order += 1
+    script_parts.sort(key=lambda part: (part[0], part[1]))
+    embedded_script = "\n".join(part for _, _, part in script_parts)
+
+    full_host_code, host_main_params = _rename_host_main(host_code)
     cpp_source = render_template(
         "embed_main.cpp.j2",
-        host_code=host_code,
+        host_code=full_host_code,
         script_literal=_raw_string_literal(embedded_script),
         host_main_params=host_main_params,
+        inline_wrappers=_render_inline_wrappers(extraction.functions),
     )
     return EmbedResult(
         embedded_script=embedded_script,
         cpp_source=cpp_source,
         host_main_params=host_main_params,
+        inline_functions=extraction.functions,
     )
+
+
+def _render_inline_wrappers(functions: tuple[InlinePythonFunction, ...]) -> str:
+    seen: set[str] = set()
+    wrappers: list[str] = []
+    for function in functions:
+        name = function.name
+        if name in seen or name in _CPP_RESERVED_NAMES or not name.isascii():
+            continue
+        seen.add(name)
+        wrappers.append(
+            "template <typename... Args>\n"
+            f"inline hywpy_bridge::CallResult {name}(Args&&... args) {{\n"
+            f'    return pybind11::call("{name}", std::forward<Args>(args)...);\n'
+            "}\n"
+        )
+    if not wrappers:
+        return ""
+    return "\n".join(wrappers) + "\n"
 
 
 def _host_code_with_gaps(module: Module) -> str:
