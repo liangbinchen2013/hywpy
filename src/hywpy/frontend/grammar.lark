@@ -1,0 +1,21 @@
+// hywpy mixed-source grammar.
+//
+// A .hywpy file is host code interleaved with top-level embed blocks:
+//   python host:  cpp '''...'''  or  cpp """..."""
+//   cpp host:     python '''...''' or python """..."""
+//
+// Host code is matched as raw text up to the next embed-block opener.
+
+python_host: py_item*
+py_item: cpp_block | PY_HOST_CODE
+cpp_block: CPP_BLOCK
+
+cpp_host: cpp_item*
+cpp_item: py_block | CPP_HOST_CODE
+py_block: PY_BLOCK
+
+PY_HOST_CODE: /(?:(?!^[ \t]*cpp[ \t]+(?:'''|\"\"\")).)+/ms
+CPP_BLOCK.2: /^[ \t]*cpp[ \t]+'''.*?'''[ \t]*(?:\r?\n|$)|^[ \t]*cpp[ \t]+""".*?"""[ \t]*(?:\r?\n|$)/ms
+
+CPP_HOST_CODE: /(?:(?!^[ \t]*python[ \t]+(?:'''|\"\"\")).)+/ms
+PY_BLOCK.2: /^[ \t]*python[ \t]+'''.*?'''[ \t]*(?:\r?\n|$)|^[ \t]*python[ \t]+""".*?"""[ \t]*(?:\r?\n|$)/ms
