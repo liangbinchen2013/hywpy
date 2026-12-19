@@ -1,13 +1,20 @@
-# Byte-compiled / cache
-__pycache__/
-*.py[cod]
-*$py.class
-
-# Distribution / packaging
+# Build artifacts
 build/
 dist/
 *.egg-info/
 .eggs/
+*.so
+*.pyd
+*.dll
+*.o
+
+# hywpy caches
+.hywpycache/
+
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
 
 # Virtual environments
 .venv/
