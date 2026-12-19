@@ -311,3 +311,86 @@ def test_build_cpp_executable_runs_and_reuses_cache(tmp_path):
     )
     assert changed.returncode == 0, changed.stderr
     assert changed.stdout.splitlines() == ["5 4 3 1 1 ", "100"]
+
+
+INLINE_DEF_SOURCE = """\
+#include <iostream>
+
+int main() {
+    def add(a, b):            // ← Python 的 def，C++ 不认识
+        return a + b
+    std::cout << add(3, 5);
+    return 0;
+}
+"""
+
+
+def test_check_cpp_host_extracts_inline_python_defs(tmp_path):
+    source = _write(tmp_path, "inline.hywpy", INLINE_DEF_SOURCE)
+
+    result = check_cpp_host(source)
+
+    assert result.embed.embedded_script == "def add(a, b):\n    return a + b\n"
+    assert len(result.embed.inline_functions) == 1
+    assert result.embed.inline_functions[0].line == 4
+    assert "CallResult add(Args&&... args)" in result.embed.cpp_source
+    host_before_engine = result.embed.cpp_source.split("int main(int argc", 1)[0]
+    assert "def add" not in host_before_engine
+    assert "std::cout << add(3, 5);" in result.embed.cpp_source
+
+
+def test_check_cpp_host_reports_inline_python_syntax_error_with_original_line(tmp_path):
+    source = _write(
+        tmp_path,
+        "bad_inline.hywpy",
+        "#include <iostream>\n"  # line 1
+        "int main() {\n"  # line 2
+        "    def add(a, b):\n"  # line 3
+        "        return a +\n"  # line 4
+        "    std::cout << add(3, 5);\n"  # line 5
+        "    return 0;\n"  # line 6
+        "}\n",  # line 7
+    )
+
+    with pytest.raises(HywpyError) as excinfo:
+        check_cpp_host(source)
+
+    error = excinfo.value
+    assert error.code == "E1002"
+    assert error.span is not None
+    assert error.span.line == 4
+    assert error.span.file == str(source)
+    assert error.span.source_line == "        return a +"
+    assert error.span.column > 8
+    assert "内联 Python def" in (error.hint or "")
+    diagnostic = error.format()
+    assert "bad_inline.hywpy:4:" in diagnostic
+    assert "^" in diagnostic
+
+
+def test_check_cpp_host_reports_missing_inline_def_body(tmp_path):
+    source = _write(
+        tmp_path,
+        "no_body.hywpy",
+        "int main() {\n    def add(a, b):\n    return 0;\n}\n",
+    )
+    with pytest.raises(HywpyError) as excinfo:
+        check_cpp_host(source)
+    assert excinfo.value.code == "E1002"
+    assert excinfo.value.span is not None
+    assert excinfo.value.span.line == 2
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_build_cpp_executable_runs_inline_python_defs(tmp_path):
+    source = _write(tmp_path, "inline.hywpy", INLINE_DEF_SOURCE)
+    result = build_cpp_executable(source, output_dir=tmp_path / "out")
+    completed = subprocess.run(
+        [str(result.executable_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "8"

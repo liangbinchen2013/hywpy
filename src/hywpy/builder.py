@@ -23,6 +23,7 @@ from hywpy.codegen import GeneratedPython, dump_source_map, generate_python_entr
 from hywpy.config import ProjectConfig
 from hywpy.errors import HywpyError, SourceSpan
 from hywpy.frontend.ast_nodes import EmbedBlock, Module
+from hywpy.frontend.inline_python import InlinePythonFunction
 from hywpy.frontend.interpolation import interpolate_module
 from hywpy.frontend.parser import parse_file
 
@@ -109,8 +110,9 @@ def check_cpp_host(source_path: str | Path) -> CppCheckResult:
     path = Path(source_path)
     module = parse_file(path, host="cpp")
     interpolated = interpolate_module(module)
-    _validate_embedded_python(module, interpolated)
     embed = generate_embedded_executable(module, block_codes=interpolated)
+    _validate_embedded_python(module, interpolated)
+    _validate_inline_python(module, embed.inline_functions)
     return CppCheckResult(
         source_path=path,
         module=module,
@@ -505,6 +507,40 @@ def _validate_embedded_python(module: Module, block_codes: Mapping[EmbedBlock, s
                 "E1002",
                 f"Python 语法错误: {exc.msg}",
                 hint="请检查嵌入的 Python 代码的冒号、括号和缩进",
+                span=SourceSpan(
+                    file=module.source_path,
+                    line=original_line,
+                    column=column,
+                    length=length,
+                    source_line=module.source_line(original_line),
+                ),
+            ) from exc
+
+
+def _validate_inline_python(
+    module: Module,
+    functions: tuple[InlinePythonFunction, ...],
+) -> None:
+    """Compile inline Python ``def`` blocks and map errors to original lines."""
+    for function in functions:
+        try:
+            compile(function.code, module.source_path, "exec")
+        except SyntaxError as exc:
+            relative_line = exc.lineno or 1
+            original_line = function.line + relative_line - 1
+            offset = exc.offset or 1
+            column = function.indent_width + offset
+            length = 1
+            if (
+                exc.end_lineno == relative_line
+                and exc.end_offset is not None
+                and exc.end_offset > offset
+            ):
+                length = exc.end_offset - offset
+            raise HywpyError(
+                "E1002",
+                f"Python 语法错误: {exc.msg}",
+                hint="请检查内联 Python def 的冒号、缩进和语法",
                 span=SourceSpan(
                     file=module.source_path,
                     line=original_line,
