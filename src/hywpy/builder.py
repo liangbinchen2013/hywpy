@@ -11,8 +11,10 @@ from hywpy import __version__
 from hywpy.backends.cpp_backend import (
     CompileResult,
     ExecutableResult,
+    check_source_file,
     compile_executable,
     compile_extension,
+    compile_source_file,
 )
 from hywpy.bridge.binding_gen import BindingResult, generate_bindings
 from hywpy.bridge.embed_gen import EmbedResult, generate_embedded_executable
@@ -81,6 +83,27 @@ class CppBuildResult:
     check: CppCheckResult | None = None
 
 
+@dataclass(frozen=True)
+class NativeCheckResult:
+    """Validated pure C++ source without writing artifacts."""
+
+    source_path: Path
+    command: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NativeBuildResult:
+    """Artifacts written to disk by :func:`build_native_cpp`."""
+
+    source_path: Path
+    output_dir: Path
+    executable_path: Path
+    compiled: ExecutableResult | None
+    cache_hit: bool
+    cache_key: str | None
+    check: NativeCheckResult | None = None
+
+
 def check_cpp_host(source_path: str | Path) -> CppCheckResult:
     """Parse, interpolate and validate a C++-host module's embedded Python."""
     path = Path(source_path)
@@ -147,6 +170,76 @@ def build_cpp_executable(
     )
     if cache_dir is not None and cache_key is not None:
         _store_cached_cpp_build(Path(cache_dir), cache_key, result)
+    return result
+
+
+def check_native_cpp(
+    source_path: str | Path,
+    *,
+    config: ProjectConfig | None = None,
+) -> NativeCheckResult:
+    """Syntax-check a pure C++ source file through the configured compiler."""
+    path = Path(source_path)
+    _read_source_bytes(path)
+    base_dir = (
+        config.root if config is not None and config.root is not None else path.resolve().parent
+    )
+    command = check_source_file(
+        path,
+        cpp=config.cpp if config is not None else None,
+        base_dir=base_dir,
+    )
+    return NativeCheckResult(source_path=path, command=command)
+
+
+def build_native_cpp(
+    source_path: str | Path,
+    *,
+    output_dir: str | Path,
+    config: ProjectConfig | None = None,
+    cache_dir: str | Path | None = None,
+) -> NativeBuildResult:
+    """Compile a pure C++ source file into a native executable."""
+    path = Path(source_path)
+    out_dir = Path(output_dir)
+    source_bytes = _read_source_bytes(path)
+    base_dir = (
+        config.root if config is not None and config.root is not None else path.resolve().parent
+    )
+    program_name = path.stem or "hywpy_program"
+    cache_key: str | None = None
+    if cache_dir is not None:
+        cache_root = Path(cache_dir)
+        cache_key = compute_cache_key(
+            source_path=path,
+            source_bytes=source_bytes,
+            config=config,
+            base_dir=base_dir,
+            module_name=program_name,
+            host="cpp-native",
+        )
+        cached = _restore_cached_native_build(cache_root, cache_key, out_dir, path)
+        if cached is not None:
+            return cached
+
+    compiled = compile_source_file(
+        path,
+        output_dir=out_dir,
+        program_name=program_name,
+        cpp=config.cpp if config is not None else None,
+        base_dir=base_dir,
+    )
+    result = NativeBuildResult(
+        source_path=path,
+        output_dir=out_dir,
+        executable_path=compiled.output_path,
+        compiled=compiled,
+        cache_hit=False,
+        cache_key=cache_key,
+        check=None,
+    )
+    if cache_dir is not None and cache_key is not None:
+        _store_cached_native_build(Path(cache_dir), cache_key, result)
     return result
 
 
@@ -470,6 +563,45 @@ def _restore_cached_cpp_build(
     )
 
 
+def _store_cached_native_build(cache_root: Path, key: str, result: NativeBuildResult) -> None:
+    store_build(
+        cache_root,
+        key,
+        files={result.executable_path.name: result.executable_path},
+        manifest={
+            "hywpy": __version__,
+            "host": "cpp-native",
+            "executable": result.executable_path.name,
+        },
+    )
+
+
+def _restore_cached_native_build(
+    cache_root: Path,
+    key: str,
+    out_dir: Path,
+    source_path: Path,
+) -> NativeBuildResult | None:
+    manifest = restore_build(cache_root, key, out_dir)
+    if manifest is None:
+        return None
+    executable_name = manifest.get("executable")
+    if not isinstance(executable_name, str) or not executable_name:
+        return None
+    executable_path = out_dir / executable_name
+    if not executable_path.is_file():
+        return None
+    return NativeBuildResult(
+        source_path=source_path,
+        output_dir=out_dir,
+        executable_path=executable_path,
+        compiled=None,
+        cache_hit=True,
+        cache_key=key,
+        check=None,
+    )
+
+
 __all__ = [
     "ENTRY_FILENAME",
     "SOURCE_MAP_FILENAME",
@@ -477,10 +609,14 @@ __all__ = [
     "CheckResult",
     "CppBuildResult",
     "CppCheckResult",
+    "NativeBuildResult",
+    "NativeCheckResult",
     "build_cpp_executable",
     "build_module",
+    "build_native_cpp",
     "check_cpp_host",
     "check_module",
+    "check_native_cpp",
     "prepare_pure_python",
     "read_python_source",
     "validate_python_entry",
