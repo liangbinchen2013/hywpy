@@ -1,0 +1,152 @@
+"""Tests for compile-time ``$var`` interpolation."""
+
+from __future__ import annotations
+
+import pytest
+
+from hywpy.errors import HywpyError
+from hywpy.frontend import parse
+from hywpy.frontend.interpolation import (
+    HostBindings,
+    collect_python_bindings,
+    format_cpp_literal,
+    interpolate_module,
+)
+
+
+def test_collect_python_bindings_keeps_literals_only() -> None:
+    bindings = collect_python_bindings(
+        "N = 10\n"
+        "RATE = 0.5\n"
+        "NEG = -3\n"
+        "HALF = +2.5\n"
+        "NAME = 'hywpy'\n"
+        "FLAG = True\n"
+        "NONE = None\n"
+        "COMPUTED = N + 1\n"
+        "N = N + 1\n"
+        "A = B = 7\n"
+        "ANNOTATED: int = 9\n"
+    )
+    assert bindings.literals == {
+        "RATE": 0.5,
+        "NEG": -3,
+        "HALF": 2.5,
+        "NAME": "hywpy",
+        "FLAG": True,
+        "A": 7,
+        "B": 7,
+        "ANNOTATED": 9,
+    }
+    assert {"N", "NONE", "COMPUTED"} <= bindings.declared
+    assert "N" not in bindings.literals
+
+
+def test_collect_python_bindings_ignores_syntax_errors() -> None:
+    assert collect_python_bindings("def broken(:\n") == HostBindings()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (True, "true"),
+        (False, "false"),
+        (42, "42"),
+        (-7, "-7"),
+        (1.5, "1.5"),
+        (2.0, "2.0"),
+        ('hello "world"', '"hello \\"world\\""'),
+        ("back\\slash", '"back\\\\slash"'),
+        ("line\nbreak\ttab\rcr", '"line\\nbreak\\ttab\\rcr"'),
+        ("nul\x00bell\x07", '"nul\\000bell\\007"'),
+        ("中文", '"中文"'),
+    ],
+)
+def test_format_cpp_literal(value: bool | int | float | str, expected: str) -> None:
+    assert format_cpp_literal(value) == expected
+
+
+def test_interpolates_literals_into_cpp_block() -> None:
+    source = (
+        "N = 10\n"
+        "RATE = 1.5\n"
+        "NAME = 'hywpy'\n"
+        "FLAG = True\n"
+        "cpp '''\n"
+        "int scale(int x) { return x * $N; }\n"
+        "double rate(double x) { return x * $RATE; }\n"
+        "const char* name() { return $NAME; }\n"
+        "bool flag() { return $FLAG; }\n"
+        "'''\n"
+        "print(scale(5))\n"
+    )
+    module = parse(source, filename="interp.hywpy")
+    (block,) = module.blocks
+    result = interpolate_module(module)
+    assert result == {
+        block: (
+            "\n"
+            "int scale(int x) { return x * 10; }\n"
+            "double rate(double x) { return x * 1.5; }\n"
+            'const char* name() { return "hywpy"; }\n'
+            "bool flag() { return true; }\n"
+        )
+    }
+
+
+def test_interpolates_multiple_blocks_and_leaves_python_host_untouched() -> None:
+    source = (
+        "A = 1\n"
+        "cpp '''\nint one() { return $A; }\n'''\n"
+        "B = 2\n"
+        "cpp '''\nint two() { return $A + $B; }\n'''\n"
+    )
+    module = parse(source, filename="multi.hywpy")
+    result = interpolate_module(module)
+    assert [code.strip() for code in result.values()] == [
+        "int one() { return 1; }",
+        "int two() { return 1 + 2; }",
+    ]
+
+
+def test_unknown_interpolation_variable_reports_e2001() -> None:
+    source = "N = 1\ncpp '''\nint f() { return $MISSING; }\n'''\n"
+    module = parse(source, filename="bad.hywpy")
+    with pytest.raises(HywpyError) as excinfo:
+        interpolate_module(module)
+    error = excinfo.value
+    assert error.code == "E2001"
+    assert "未声明的宿主变量 'MISSING'" in error.message
+    assert error.span is not None
+    assert (error.span.file, error.span.line, error.span.column) == ("bad.hywpy", 3, 18)
+    assert error.span.length == len("$MISSING")
+    assert error.span.source_line == "int f() { return $MISSING; }"
+    diagnostic = error.format()
+    assert "  --> bad.hywpy:3:18" in diagnostic
+    assert "^" * len("$MISSING") in diagnostic
+
+
+def test_non_literal_interpolation_variable_reports_e2002() -> None:
+    source = "value = input()\ncpp '''\nint f() { return $value; }\n'''\n"
+    module = parse(source, filename="nonlit.hywpy")
+    with pytest.raises(HywpyError) as excinfo:
+        interpolate_module(module)
+    error = excinfo.value
+    assert error.code == "E2002"
+    assert "插值变量 'value' 不是字面量" in error.message
+    assert error.hint is not None and "字面量" in error.hint
+    assert error.span is not None
+    assert (error.span.line, error.span.column, error.span.length) == (3, 18, len("$value"))
+
+
+def test_undeclared_colon_like_text_is_left_alone() -> None:
+    module = parse("cpp '''\nint f() { return 1; } // $ not a variable\n'''\n", filename="ok.hywpy")
+    (block,) = module.blocks
+    assert interpolate_module(module)[block] == block.code
+
+
+def test_cpp_host_blocks_are_not_interpolated_yet() -> None:
+    source = "python '''\nvalue = $X\n'''\nint main() { return 0; }\n"
+    module = parse(source, filename="host.hywpy", host="cpp")
+    result = interpolate_module(module)
+    assert result == {module.blocks[0]: module.blocks[0].code}
