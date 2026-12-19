@@ -17,11 +17,15 @@ from hywpy.backends import (
     ExecutableResult,
     build_compile_command,
     build_executable_command,
+    build_native_command,
+    check_source_file,
     compile_executable,
     compile_extension,
+    compile_source_file,
     cpp_backend,
     executable_suffix,
     extension_suffix,
+    syntax_check_command,
 )
 from hywpy.bridge import generate_bindings, generate_embedded_executable
 from hywpy.config import CppConfig
@@ -361,3 +365,178 @@ def test_compiles_and_runs_generated_embed_executable(tmp_path: Path) -> None:
     assert failing.returncode == 1
     assert "ValueError" in failing.stderr
     assert "kaboom" in failing.stderr
+
+
+def test_build_native_command_has_no_python_dependency(tmp_path: Path) -> None:
+    config = CppConfig(
+        standard="c++20",
+        compiler="g++",
+        flags=("-O0", "-Wall"),
+        includes=("./include", str(tmp_path / "abs")),
+    )
+    source = tmp_path / "prog.cpp"
+    output = tmp_path / "prog.exe"
+    command = build_native_command(
+        source,
+        output,
+        compiler="g++",
+        cpp=config,
+        base_dir=tmp_path,
+        platform="win32",
+    )
+    assert command[:2] == ["g++", "-std=c++20"]
+    assert "-shared" not in command
+    assert "-fPIC" not in command
+    assert command[command.index(str((tmp_path / "include").resolve())) - 1] == "-I"
+    assert command[command.index(str((tmp_path / "abs").resolve())) - 1] == "-I"
+    assert command.index("-static") < command.index(str(source))
+    assert command[command.index(str(source)) + 1 :] == ["-o", str(output)]
+    assert not any(part.startswith("-lpython") for part in command)
+    assert "-fsyntax-only" not in command
+
+    linux = build_native_command(
+        source,
+        output,
+        compiler="g++",
+        cpp=config,
+        base_dir=tmp_path,
+        platform="linux",
+    )
+    assert "-static" not in linux
+    assert not any("pybind11" in part for part in linux)
+
+
+def test_syntax_check_command(tmp_path: Path) -> None:
+    command = syntax_check_command(
+        tmp_path / "prog.cpp",
+        compiler="/usr/bin/g++",
+        cpp=CppConfig(includes=("./include",)),
+        base_dir=tmp_path,
+    )
+    assert command[0] == "/usr/bin/g++"
+    assert command[-2:] == ["-fsyntax-only", str(tmp_path / "prog.cpp")]
+    assert command[command.index(str((tmp_path / "include").resolve())) - 1] == "-I"
+    assert not any(part.startswith("-lpython") for part in command)
+
+
+def test_compile_source_file_records_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        Path(command[command.index("-o") + 1]).write_bytes(b"native-exe")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cpp_backend.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cpp_backend.subprocess, "run", fake_run)
+    source = tmp_path / "hello.cpp"
+    source.write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    result = compile_source_file(source, output_dir=tmp_path / "out", base_dir=tmp_path)
+
+    assert isinstance(result, ExecutableResult)
+    assert result.program_name == "hello"
+    assert result.source_path == source.resolve()
+    assert result.output_path == (tmp_path / "out" / f"hello{executable_suffix()}").resolve()
+    assert result.output_path.read_bytes() == b"native-exe"
+    assert source.read_text(encoding="utf-8") == "int main() { return 0; }\n"
+    assert result.command == tuple(seen[0])
+    assert seen[0][0] == "/usr/bin/g++"
+
+
+def test_check_source_file_invokes_syntax_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cpp_backend.shutil, "which", lambda name: "/usr/bin/g++")
+    monkeypatch.setattr(cpp_backend.subprocess, "run", fake_run)
+    source = tmp_path / "prog.cpp"
+    source.write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    command = check_source_file(source, base_dir=tmp_path)
+
+    assert command == tuple(seen[0])
+    assert "-fsyntax-only" in seen[0]
+    assert not (tmp_path / f"prog{executable_suffix()}").exists()
+
+
+def test_compile_source_file_missing_compiler_raises_e5002(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cpp_backend.shutil, "which", lambda name: None)
+    source = tmp_path / "prog.cpp"
+    source.write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    with pytest.raises(HywpyError) as excinfo:
+        compile_source_file(
+            source,
+            output_dir=tmp_path / "out",
+            cpp=CppConfig(compiler="nope++"),
+        )
+
+    assert excinfo.value.code == "E5002"
+    assert not (tmp_path / "out").exists()
+
+
+def test_check_source_file_failure_raises_e5001(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 1, stdout="", stderr="prog.cpp:1: error: boom")
+
+    monkeypatch.setattr(cpp_backend.shutil, "which", lambda name: "/usr/bin/g++")
+    monkeypatch.setattr(cpp_backend.subprocess, "run", fake_run)
+    source = tmp_path / "prog.cpp"
+    source.write_text("int main() { return 0; }\n", encoding="utf-8")
+
+    with pytest.raises(HywpyError) as excinfo:
+        check_source_file(source, base_dir=tmp_path)
+
+    assert excinfo.value.code == "E5001"
+    assert "prog.cpp:1: error: boom" in excinfo.value.message
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ is not available")
+def test_gpp_checks_compiles_and_runs_pure_cpp(tmp_path: Path) -> None:
+    includes = tmp_path / "include"
+    includes.mkdir()
+    (includes / "answer.hpp").write_text("inline int answer() { return 42; }\n", encoding="utf-8")
+    source = tmp_path / "native.cpp"
+    source.write_text(
+        '#include <iostream>\n#include "answer.hpp"\n'
+        "int main(int argc, char** argv) {\n"
+        '    std::cout << answer() << (argc > 1 ? argv[1] : "") << std::endl;\n'
+        "    return 0;\n}\n",
+        encoding="utf-8",
+    )
+    config = CppConfig(flags=("-O0", "-Wall"), includes=("./include",))
+
+    checked = check_source_file(source, cpp=config, base_dir=tmp_path)
+    assert "-fsyntax-only" in checked
+    assert not (tmp_path / f"native{executable_suffix()}").exists()
+
+    result = compile_source_file(source, output_dir=tmp_path / "out", cpp=config, base_dir=tmp_path)
+    assert result.output_path.exists()
+    run = subprocess.run(
+        [str(result.output_path), "!"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "42!"
+
+    broken = tmp_path / "broken.cpp"
+    broken.write_text("int main() { return missing_name; }\n", encoding="utf-8")
+    with pytest.raises(HywpyError) as excinfo:
+        check_source_file(broken, base_dir=tmp_path)
+    assert excinfo.value.code == "E5001"
+    assert "C++ 编译失败" in excinfo.value.message

@@ -6,10 +6,14 @@ from hywpy.backends.cpp_backend import (
     ExecutableResult,
     build_compile_command,
     build_executable_command,
+    build_native_command,
+    check_source_file,
     compile_executable,
     compile_extension,
+    compile_source_file,
     executable_suffix,
     extension_suffix,
+    syntax_check_command,
 )
 
 __all__ = [
@@ -18,8 +22,12 @@ __all__ = [
     "ExecutableResult",
     "build_compile_command",
     "build_executable_command",
+    "build_native_command",
+    "check_source_file",
     "compile_executable",
     "compile_extension",
+    "compile_source_file",
     "executable_suffix",
     "extension_suffix",
+    "syntax_check_command",
 ]

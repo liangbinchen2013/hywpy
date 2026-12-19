@@ -158,6 +158,56 @@ def build_executable_command(
     return command
 
 
+def _pure_include_flags(cpp_config: CppConfig, *, base: Path) -> list[str]:
+    flags: list[str] = []
+    for include_dir in cpp_config.includes:
+        path = Path(include_dir)
+        if not path.is_absolute():
+            path = base / path
+        flags.extend(["-I", str(path.resolve())])
+    return flags
+
+
+def build_native_command(
+    source_path: Path | str,
+    output_path: Path | str,
+    *,
+    compiler: str,
+    cpp: CppConfig | None = None,
+    base_dir: Path | str | None = None,
+    platform: str | None = None,
+) -> list[str]:
+    """Build the compiler command line for a pure C++ program."""
+    cpp_config = cpp or CppConfig()
+    platform_name = sys.platform if platform is None else platform
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+
+    command: list[str] = [compiler, f"-std={cpp_config.standard}"]
+    command.extend(cpp_config.flags)
+    command.extend(_pure_include_flags(cpp_config, base=base))
+    if platform_name == "win32":
+        command.append("-static")
+    command.extend([str(source_path), "-o", str(output_path)])
+    return command
+
+
+def syntax_check_command(
+    source_path: Path | str,
+    *,
+    compiler: str,
+    cpp: CppConfig | None = None,
+    base_dir: Path | str | None = None,
+) -> list[str]:
+    """Build the compiler command line for a pure C++ syntax check."""
+    cpp_config = cpp or CppConfig()
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+    command: list[str] = [compiler, f"-std={cpp_config.standard}"]
+    command.extend(cpp_config.flags)
+    command.extend(_pure_include_flags(cpp_config, base=base))
+    command.extend(["-fsyntax-only", str(source_path)])
+    return command
+
+
 def _require_compiler(cpp_config: CppConfig) -> str:
     compiler = shutil.which(cpp_config.compiler)
     if compiler is None:
@@ -174,7 +224,7 @@ def _run_compiler(
     *,
     compiler_name: str,
     source_path: Path,
-    output_path: Path,
+    output_path: Path | None = None,
 ) -> None:
     try:
         completed = subprocess.run(
@@ -201,12 +251,77 @@ def _run_compiler(
             message,
             hint=f"请根据编译器输出修复 C++ 代码；生成的源码位于 {source_path}",
         )
-    if not output_path.exists():
+    if output_path is not None and not output_path.exists():
         raise HywpyError(
             "E5001",
             f"C++ 编译未生成目标文件: {output_path}",
             hint=f"请检查编译器命令: {' '.join(command)}",
         )
+
+
+def compile_source_file(
+    source_path: Path | str,
+    *,
+    output_dir: Path | str,
+    program_name: str | None = None,
+    cpp: CppConfig | None = None,
+    base_dir: Path | str | None = None,
+) -> ExecutableResult:
+    """Compile an existing pure C++ source file into a native executable."""
+    cpp_config = cpp or CppConfig()
+    source = Path(source_path).resolve()
+    out_dir = Path(output_dir)
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+    name = program_name or source.stem or "hywpy_program"
+
+    compiler = _require_compiler(cpp_config)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output_path = (out_dir / f"{name}{executable_suffix()}").resolve()
+
+    command = build_native_command(
+        source,
+        output_path,
+        compiler=compiler,
+        cpp=cpp_config,
+        base_dir=base,
+    )
+    _run_compiler(
+        command,
+        compiler_name=cpp_config.compiler,
+        source_path=source,
+        output_path=output_path,
+    )
+    return ExecutableResult(
+        program_name=name,
+        source_path=source,
+        output_path=output_path,
+        command=tuple(command),
+    )
+
+
+def check_source_file(
+    source_path: Path | str,
+    *,
+    cpp: CppConfig | None = None,
+    base_dir: Path | str | None = None,
+) -> tuple[str, ...]:
+    """Syntax-check an existing pure C++ source file without writing artifacts."""
+    cpp_config = cpp or CppConfig()
+    source = Path(source_path).resolve()
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+    compiler = _require_compiler(cpp_config)
+    command = syntax_check_command(
+        source,
+        compiler=compiler,
+        cpp=cpp_config,
+        base_dir=base,
+    )
+    _run_compiler(
+        command,
+        compiler_name=cpp_config.compiler,
+        source_path=source,
+    )
+    return tuple(command)
 
 
 def compile_extension(
@@ -295,8 +410,12 @@ __all__ = [
     "ExecutableResult",
     "build_compile_command",
     "build_executable_command",
+    "build_native_command",
+    "check_source_file",
     "compile_executable",
     "compile_extension",
+    "compile_source_file",
     "executable_suffix",
     "extension_suffix",
+    "syntax_check_command",
 ]
