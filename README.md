@@ -99,7 +99,7 @@ demo/
 2. 最近的 `.hyproj` 中 `mode = "cpp"` / `"python"` 强制指定。
 3. `.hyproj` 中显式设置的 `host = "cpp"` / `"python"` 在 `mode = "mixed"` 下生效。
 4. 未显式固定宿主时，`.hywpy` 根据内容自动识别：
-   - 呈现 C++ 宿主特征（`python '''...'''` 块、`#include`/`#define` 等预处理行、`int main(...)`、`using namespace std;`、`std::...`、`cout <<` / `cin >>` 等组合）→ 按 **C++ 宿主**处理；
+   - 呈现 C++ 宿主特征（`python '''...'''` 块、`#include`/`#define` 等预处理行、`int main(...)`、`using namespace std;`、`std::...`、`cout <<` / `cin >>` 等组合）→ 按 **C++ 宿主**处理；空白或仅包含预处理指令的 `.hywpy` 也归入 C++ 宿主并在缺少 `main()` 时报 `E1003`；
    - 普通 Python 脚本（含普通 `def`、注释或字符串中提及 C++）仍按 **Python 宿主**处理；
    - C++ 宿主进一步区分标准 C++（原生 g++ 编译）与 Python 风格方言（转译为 Python）。
 5. `.py` 始终按 Python 处理；`.cpp` 默认按纯 C++ 处理，若内容含内联 Python `def` 或 `python '''...'''` 块则自动按混合 C++ 宿主处理。
@@ -330,7 +330,8 @@ print(add(3, 5))
 
 - 显式 `python '''...'''` 块支持 C++ 宿主顶层字面量声明的 `$var` 插值（`E2001` / `E2002`），既支持带类型的 `const int N = 10;`，也支持顶层无类型字面量赋值 `K = 3`；内联 `def`（`def f(x) { ... }` 或 `def f(x): ...`）同样支持 `$var` 字面量插值。
 - `#include`、`#define` 等预处理行与 `using namespace std;` 被忽略；C++ 注释被丢弃。
-- 转译无法处理的写法报 `E1003`（带原始行列、源码片段与插入符）；转译结果与 Python 代码块的语法错误报 `E1002` 并映射回原文件行号。
+- 转译无法处理的写法报 `E1003`（带原始行列、源码片段与插入符）；括号不匹配时会区分圆括号 `()`、方括号 `[]` 与大括号 `{}`，指出未闭合的括号位置并提示实际遇到的结束符；空文件与仅含预处理指令的 `.hywpy` 同样报 `E1003` 缺少 `main()`；转译结果与 Python 代码块的语法错误报 `E1002` 并映射回原文件行号。
+- C++ 宿主（包括含 `python '''...'''` 块的 `.cpp`）必须定义 `main()`；无 `main()` 的脚本式内容请改用 Python 宿主或补上空 `int main() { }`。
 - 运行期 Python 异常（`NameError` / `TypeError` / `IndexError` 等）由 CLI 统一格式化为 `error[E6001]` 诊断，不输出内部堆栈或 `.hywpycache` 路径；`hywpy compile` 生成的嵌入可执行文件同样输出 `E6001`。
 
 ---
@@ -557,7 +558,7 @@ python -m build
 powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 ```
 
-- 当前共 **461 个测试**通过，整体行覆盖率约 **89%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
+- 当前共 **465 个测试**通过，整体行覆盖率约 **89%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
 - 测试覆盖前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量、长整型/字符类型、自增自减、下标左值、嵌套三元、STL 容器/算法与字符串辅助、整数截断除模、控制流、Python 冒号块、函数、函数提升、局部/全局作用域、输入输出格式化、错误行号映射）、类型编组（`const char*`、`char`、`size_t` 等）、绑定生成（命名空间子模块与适配 lambda）、g++ 真实编译导入扩展、原生嵌入生成器、标准 C++ / OI 原生编译（STL、指针、结构体、`bits/stdc++.h`）、`compile` 生成独立可执行文件与便携 Python 运行时、`run` 清理缓存与友好运行期错误、冻结运行时引导、内置 g++ 工具链解压缓存、缓存命中与端到端 CLI 子进程测试。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 负责精简并压缩工具链）。
 - 提交约定：小步原子提交，每个提交自洽并通过测试，新功能附带测试，使用 Conventional Commits（如 `feat(cli): ...`、`fix(frontend): ...`、`build: ...`、`docs: ...`）。
