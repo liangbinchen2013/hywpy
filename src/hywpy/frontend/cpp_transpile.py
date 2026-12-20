@@ -27,6 +27,7 @@ import ast
 import copy
 import re
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -238,9 +239,17 @@ class CppToken:
     column: int
 
 
+def _rt_attr(name: str) -> str:
+    return f"__import__('hywpy.runtime', fromlist=['{name}']).{name}"
+
+
 def _rt_call(name: str, *args: str) -> str:
     joined = ", ".join(args)
-    return f"__import__('hywpy.runtime', fromlist=['{name}']).{name}({joined})"
+    return f"{_rt_attr(name)}({joined})"
+
+
+def _builtin_attr(name: str) -> str:
+    return f"__import__('builtins').{name}"
 
 
 @dataclass(frozen=True)
@@ -250,6 +259,7 @@ class _RawPython:
     line: int
     order: int
     lines: tuple[tuple[int, str], ...]
+    auto_globals: bool = False
 
 
 @dataclass
@@ -259,6 +269,7 @@ class _OutLine:
     level: int
     raw: bool = False
     declared: tuple[str, ...] = ()
+    inline: bool = False
 
 
 def tokenize_cpp(code: str) -> list[CppToken]:
@@ -439,6 +450,7 @@ def _interpolate_host_code(module: Module, host_code: str) -> str:
     from hywpy.frontend.interpolation import (
         collect_cpp_bindings,
         format_python_literal,
+        mask_comments,
     )
 
     bindings = collect_cpp_bindings(module.host_code)
@@ -476,7 +488,15 @@ def _interpolate_host_code(module: Module, host_code: str) -> str:
             )
         return format_python_literal(bindings.literals[name])
 
-    return _INLINE_VAR_RE.sub(replace, host_code)
+    masked = mask_comments(host_code, "cpp")
+    parts: list[str] = []
+    last = 0
+    for match in _INLINE_VAR_RE.finditer(masked):
+        parts.append(host_code[last : match.start()])
+        parts.append(replace(match))
+        last = match.end()
+    parts.append(host_code[last:])
+    return "".join(parts)
 
 
 def _interpolate_inline_functions(
@@ -489,6 +509,7 @@ def _interpolate_inline_functions(
     from hywpy.frontend.interpolation import (
         collect_cpp_bindings,
         format_python_literal,
+        mask_comments,
     )
 
     bindings = collect_cpp_bindings(module.host_code)
@@ -530,7 +551,15 @@ def _interpolate_inline_functions(
                 )
             return format_python_literal(bindings.literals[name])
 
-        code = _INLINE_VAR_RE.sub(replace, function.code)
+        masked = mask_comments(function.code, "python")
+        parts: list[str] = []
+        last = 0
+        for match in _INLINE_VAR_RE.finditer(masked):
+            parts.append(function.code[last : match.start()])
+            parts.append(replace(match))
+            last = match.end()
+        parts.append(function.code[last:])
+        code = "".join(parts)
         if code != function.code:
             result.append(
                 InlinePythonFunction(
@@ -564,7 +593,14 @@ def _collect_raw_python(
             (function.line + offset, text)
             for offset, text in enumerate(function.code.rstrip("\n").split("\n"))
         )
-        raw_blocks.append(_RawPython(line=function.line, order=order, lines=lines))
+        raw_blocks.append(
+            _RawPython(
+                line=function.line,
+                order=order,
+                lines=lines,
+                auto_globals=True,
+            )
+        )
         order += 1
     raw_blocks.sort(key=lambda item: (item.line, item.order))
     return raw_blocks
@@ -643,6 +679,62 @@ class _Transpiler:
         self._var_containers: dict[str, str] = {}
         self._cin_imported = False
         self._sys_imported = False
+        self._scope_aliases: list[dict[str, str]] = [{}]
+        self._block_depth = 0
+        self._scope_counter = 0
+        raw_text = "\n".join(text for raw in raw_blocks for _, text in raw.lines)
+        shadowed = set(re.findall(r"\bdef\s+([A-Za-z_]\w*)\s*\(", raw_text))
+        builtin_names = {"print", "abs", "max", "min", "str", "len"}
+        for index, token in enumerate(tokens[:-1]):
+            if token.kind == "id" and token.text in builtin_names and tokens[index + 1].text == "(":
+                shadowed.add(token.text)
+        self._shadowed_builtins = shadowed
+
+    def _resolve_name(self, name: str) -> str:
+        for scope in reversed(self._scope_aliases):
+            if name in scope:
+                return scope[name]
+        return name
+
+    def _fresh_name(self, base: str) -> str:
+        self._scope_counter += 1
+        return f"{base}__hywpy{self._scope_counter}"
+
+    def _declare_variable(
+        self,
+        name: str,
+        type_tokens: list[CppToken],
+        rhs: list[CppToken] | None,
+    ) -> str:
+        current = self._scope_aliases[-1]
+        if name in current:
+            target = current[name]
+        elif self._block_depth > 0:
+            target = self._fresh_name(name)
+            current[name] = target
+        else:
+            target = name
+        self._record_declared_type(target, type_tokens, rhs)
+        return target
+
+    def _loop_target_name(self, name: str) -> str:
+        if (
+            self._block_depth > 0
+            or name in self._var_types
+            or any(name in scope for scope in self._scope_aliases)
+        ):
+            return self._fresh_name(name)
+        return name
+
+    @contextmanager
+    def _block_scope(self, initial: Mapping[str, str] | None = None):
+        self._scope_aliases.append(dict(initial or {}))
+        self._block_depth += 1
+        try:
+            yield
+        finally:
+            self._scope_aliases.pop()
+            self._block_depth -= 1
 
     def run(self) -> GeneratedPython:
         while not self._at_end():
@@ -726,7 +818,15 @@ class _Transpiler:
             raw = self._raw_blocks[self._raw_pos]
             self._raw_pos += 1
             for orig_line, text in raw.lines:
-                self._out.append(_OutLine(text=text, orig_line=orig_line, level=0, raw=True))
+                self._out.append(
+                    _OutLine(
+                        text=text,
+                        orig_line=orig_line,
+                        level=0,
+                        raw=True,
+                        inline=raw.auto_globals,
+                    )
+                )
 
     def _inject_function_globals(self) -> None:
         """Declare top-level variables mutated by generated C++-style functions."""
@@ -746,9 +846,14 @@ class _Transpiler:
 
         global_names: set[str] = set()
         for index, item in enumerate(out):
-            if index in body_indices or item.raw:
+            if index in body_indices:
                 continue
-            target = _plain_assignment_target(item.text)
+            if item.raw:
+                if item.inline or item.text[:1] in {" ", "\t"}:
+                    continue
+                target = _plain_assignment_target(item.text)
+            else:
+                target = _plain_assignment_target(item.text)
             if target is not None:
                 global_names.add(target)
         if not global_names:
@@ -795,6 +900,93 @@ class _Transpiler:
                 )
         for position, line in reversed(insertions):
             out.insert(position, line)
+        self._inject_raw_inline_globals(global_names)
+
+    def _inject_raw_inline_globals(self, global_names: set[str]) -> None:
+        """Add ``global`` declarations to extracted colon-style inline functions."""
+        out = self._out
+        replacement: list[_OutLine] = []
+        index = 0
+        while index < len(out):
+            item = out[index]
+            if not (item.raw and item.inline):
+                replacement.append(item)
+                index += 1
+                continue
+            group: list[_OutLine] = []
+            while index < len(out) and out[index].raw and out[index].inline:
+                group.append(out[index])
+                index += 1
+            blocks: list[list[_OutLine]] = []
+            current: list[_OutLine] = []
+            for line in group:
+                if line.text.startswith("def ") and current:
+                    blocks.append(current)
+                    current = [line]
+                else:
+                    current.append(line)
+            if current:
+                blocks.append(current)
+            for block in blocks:
+                replacement.extend(self._inject_raw_function_globals(block, global_names))
+        self._out = replacement
+
+    def _inject_raw_function_globals(
+        self,
+        block: list[_OutLine],
+        global_names: set[str],
+    ) -> list[_OutLine]:
+        if not block or not global_names:
+            return block
+        source = "\n".join(line.text for line in block)
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return block
+        if not tree.body or not isinstance(tree.body[0], ast.FunctionDef):
+            return block
+        function = tree.body[0]
+        params = {
+            arg.arg
+            for arg in [
+                *function.args.posonlyargs,
+                *function.args.args,
+                *function.args.kwonlyargs,
+            ]
+        }
+        if function.args.vararg is not None:
+            params.add(function.args.vararg.arg)
+        if function.args.kwarg is not None:
+            params.add(function.args.kwarg.arg)
+        visitor = _RawFunctionAssignmentVisitor()
+        for statement in function.body:
+            visitor.visit(statement)
+        names = sorted((visitor.assigned & global_names) - params - visitor.declared_global)
+        if not names:
+            return block
+        header_item = block[0]
+        header_text, suite = _split_def_header(header_item.text)
+        global_line = "    global " + ", ".join(names)
+        if suite is not None:
+            return [
+                _OutLine(header_text, header_item.orig_line, 0, raw=True, inline=True),
+                _OutLine(global_line, header_item.orig_line, 0, raw=True, inline=True),
+                _OutLine("    " + suite, header_item.orig_line, 0, raw=True, inline=True),
+                *block[1:],
+            ]
+        indent = "    "
+        for line in block[1:]:
+            if line.text.strip():
+                indent = line.text[: len(line.text) - len(line.text.lstrip())] or "    "
+                break
+        inserted = _OutLine(
+            text=indent + "global " + ", ".join(names),
+            orig_line=header_item.orig_line,
+            level=0,
+            raw=True,
+            inline=True,
+        )
+        return [block[0], inserted, *block[1:]]
 
     def _hoist_called_functions(self) -> None:
         out = self._out
@@ -869,7 +1061,8 @@ class _Transpiler:
             return
         if text == "{":
             opening = self._advance()
-            produced = self._parse_braced_content(opening, indent, in_function=in_function)
+            with self._block_scope():
+                produced = self._parse_braced_content(opening, indent, in_function=in_function)
             if not produced:
                 self._emit("pass", opening.line, indent)
             return
@@ -890,7 +1083,15 @@ class _Transpiler:
                 f"暂不支持 switch 语句（'{text}'）",
                 hint="请改用 if / elif / else 链式判断",
             )
-        if text in {"struct", "class", "typedef", "template", "namespace"}:
+        if text in {
+            "struct",
+            "class",
+            "typedef",
+            "template",
+            "namespace",
+            "enum",
+            "union",
+        }:
             raise self._error(
                 token,
                 f"暂不支持 C++ 复合类型/声明（'{text}'）",
@@ -940,16 +1141,17 @@ class _Transpiler:
                 "控制语句缺少语句体",
                 hint="请在 if / while / for 后提供 { ... } 或一条语句",
             )
-        if token.text == "{":
-            opening = self._advance()
-            produced = self._parse_braced_content(opening, indent, in_function=in_function)
-            if not produced:
-                self._emit("pass", opening.line, indent)
-        else:
-            before = len(self._out)
-            self._parse_statement(indent, in_function=in_function)
-            if len(self._out) == before:
-                self._emit("pass", token.line, indent)
+        with self._block_scope():
+            if token.text == "{":
+                opening = self._advance()
+                produced = self._parse_braced_content(opening, indent, in_function=in_function)
+                if not produced:
+                    self._emit("pass", opening.line, indent)
+            else:
+                before = len(self._out)
+                self._parse_statement(indent, in_function=in_function)
+                if len(self._out) == before:
+                    self._emit("pass", token.line, indent)
 
     def _collect_parens(self, owner: CppToken) -> list[CppToken]:
         token = self._peek()
@@ -1112,8 +1314,25 @@ class _Transpiler:
             if name is None:
                 raise self._error(keyword, "无法识别 for 循环中的变量名")
             iterable = self._translate_expr(right)
-            self._emit(f"for {name} in {iterable}:", keyword.line, indent)
-            self._parse_body(indent + 1, in_function=in_function)
+            decl = _parse_decl_lhs(left)
+            if _is_mutable_reference(left):
+                self._scope_counter += 1
+                index_name = f"_hywpy_idx_{self._scope_counter}"
+                self._emit(
+                    f"for {index_name} in range(len({iterable})):",
+                    keyword.line,
+                    indent,
+                )
+                with self._block_scope({name: f"{iterable}[{index_name}]"}):
+                    self._parse_body(indent + 1, in_function=in_function)
+                return
+            target = self._loop_target_name(name)
+            if decl is not None:
+                self._record_declared_type(target, decl[1], None)
+            bindings = {name: target} if target != name else None
+            self._emit(f"for {target} in {iterable}:", keyword.line, indent)
+            with self._block_scope(bindings):
+                self._parse_body(indent + 1, in_function=in_function)
             return
         parts = _split_top_level(header, ";")
         if len(parts) != 3:
@@ -1123,21 +1342,31 @@ class _Transpiler:
                 hint="支持 for (int i = 0; i < n; i++) 以及 for (auto x : values) 两种形式",
             )
         init, condition, step = parts
-        range_loop = self._try_range_for(init, condition, step)
-        if range_loop is not None:
-            name, range_expr = range_loop
-            self._emit(f"for {name} in range({range_expr}):", keyword.line, indent)
-            self._parse_body(indent + 1, in_function=in_function)
-            return
+        loop_bindings: dict[str, str] = {}
         for part in _split_top_level(init, ",") if init else []:
-            for line in self._translate_simple_tokens(part, in_function=in_function):
-                self._emit(line, keyword.line, indent)
-        condition_text = self._translate_expr(condition) if condition else "True"
-        self._emit(f"while {condition_text}:", keyword.line, indent)
-        self._parse_body(indent + 1, in_function=in_function)
-        for part in _split_top_level(step, ",") if step else []:
-            for line in self._translate_simple_tokens(part, in_function=in_function):
-                self._emit(line, keyword.line, indent + 1)
+            assignment = _find_top_level_assignment(part)
+            lhs = assignment[0] if assignment is not None else part
+            declaration = _parse_decl_lhs(lhs)
+            if declaration is not None:
+                loop_name, _type_tokens = declaration
+                loop_bindings[loop_name] = self._loop_target_name(loop_name)
+        with self._block_scope(loop_bindings):
+            range_loop = self._try_range_for(init, condition, step)
+            if range_loop is not None:
+                name, range_expr = range_loop
+                target = loop_bindings.get(name, name)
+                self._emit(f"for {target} in range({range_expr}):", keyword.line, indent)
+                self._parse_body(indent + 1, in_function=in_function)
+                return
+            for part in _split_top_level(init, ",") if init else []:
+                for line in self._translate_simple_tokens(part, in_function=in_function):
+                    self._emit(line, keyword.line, indent)
+            condition_text = self._translate_expr(condition) if condition else "True"
+            self._emit(f"while {condition_text}:", keyword.line, indent)
+            self._parse_body(indent + 1, in_function=in_function)
+            for part in _split_top_level(step, ",") if step else []:
+                for line in self._translate_simple_tokens(part, in_function=in_function):
+                    self._emit(line, keyword.line, indent + 1)
 
     def _collect_python_header(self, owner: CppToken) -> list[CppToken]:
         tokens: list[CppToken] = []
@@ -1494,8 +1723,10 @@ class _Transpiler:
         constructor = _parse_ctor_decl(tokens)
         if constructor is not None:
             name, type_tokens, arg_tokens = constructor
-            self._record_declared_type(name, type_tokens, arg_tokens)
-            return [f"{name} = {self._translate_constructor(type_tokens, arg_tokens)}"]
+            target = self._declare_variable(name, type_tokens, arg_tokens)
+            initializer = self._translate_constructor(type_tokens, arg_tokens)
+            initializer = self._wrap_typed_value(initializer, type_tokens)
+            return [f"{target} = {initializer}"]
 
         multi_declaration = self._translate_multi_declaration(tokens)
         if multi_declaration is not None:
@@ -1513,29 +1744,43 @@ class _Transpiler:
                         f"不支持的声明赋值运算符 '{operator}'",
                         hint="变量声明请使用 '类型 名称 = 初始值;' 形式",
                     )
-                self._record_declared_type(name, type_tokens, rhs)
+                target = self._declare_variable(name, type_tokens, rhs)
                 initializer = self._translate_initializer(rhs, type_tokens=type_tokens)
                 plain = self._translate_container_plain(rhs, type_tokens)
                 if plain is not None and plain != initializer:
-                    return [f"{name} = {plain}; {name} = {initializer}"]
-                return [f"{name} = {initializer}"]
+                    return [f"{target} = {plain}; {target} = {initializer}"]
+                return [f"{target} = {initializer}"]
             lhs_text = self._translate_expr(lhs)
             rhs_text = self._translate_expr(rhs)
             if operator == "=" and len(lhs) == 1 and lhs[0].kind == "id":
-                self._record_inferred_type(lhs[0].text, rhs)
+                target = self._resolve_name(lhs[0].text)
+                self._record_inferred_type(target, rhs)
+                category = self._var_types.get(target)
+                if category == "char":
+                    rhs_text = _rt_call("_hywpy_char", rhs_text)
+                elif category == "string":
+                    rhs_text = _rt_call("_hywpy_string", rhs_text)
             return [f"{lhs_text} {operator} {rhs_text}"]
 
         declaration = _parse_decl_lhs(tokens)
         if declaration is not None:
             name, type_tokens = declaration
-            self._record_declared_type(name, type_tokens, None)
+            target = self._declare_variable(name, type_tokens, None)
             initializer = self._default_initializer(type_tokens)
             plain = _default_plain(type_tokens)
             if plain is not None and plain != initializer:
-                return [f"{name} = {plain}; {name} = {initializer}"]
-            return [f"{name} = {initializer}"]
+                return [f"{target} = {plain}; {target} = {initializer}"]
+            return [f"{target} = {initializer}"]
         expression = self._translate_expr(tokens)
         return [expression] if expression else []
+
+    def _wrap_typed_value(self, expression: str, type_tokens: list[CppToken]) -> str:
+        category = _type_category(type_tokens)
+        if category == "char":
+            return _rt_call("_hywpy_char", expression)
+        if category == "string":
+            return _rt_call("_hywpy_string", expression)
+        return expression
 
     def _translate_multi_declaration(self, tokens: list[CppToken]) -> list[str] | None:
         parts = _split_top_level(tokens, ",", angle_aware=True)
@@ -1571,7 +1816,7 @@ class _Transpiler:
                     return None
                 segments.append((part[0].text, None))
         for segment_name, rhs in segments:
-            self._record_declared_type(segment_name, type_tokens, rhs)
+            target = self._declare_variable(segment_name, type_tokens, rhs)
             if rhs is None:
                 initializer = self._default_initializer(type_tokens)
                 plain = _default_plain(type_tokens)
@@ -1579,9 +1824,9 @@ class _Transpiler:
                 initializer = self._translate_initializer(rhs, type_tokens=type_tokens)
                 plain = self._translate_container_plain(rhs, type_tokens)
             if plain is not None and plain != initializer:
-                lines.append(f"{segment_name} = {plain}; {segment_name} = {initializer}")
+                lines.append(f"{target} = {plain}; {target} = {initializer}")
             else:
-                lines.append(f"{segment_name} = {initializer}")
+                lines.append(f"{target} = {initializer}")
         return lines
 
     def _default_initializer(self, type_tokens: list[CppToken]) -> str:
@@ -1592,6 +1837,11 @@ class _Transpiler:
             return _rt_call("_hywpy_set")
         if kind == "map":
             return _rt_call("_hywpy_map")
+        category = _type_category(type_tokens)
+        if category == "char":
+            return _rt_call("_hywpy_char", "0")
+        if category == "string":
+            return _rt_call("_hywpy_string")
         return _default_value(type_tokens)
 
     def _translate_constructor(
@@ -1643,7 +1893,7 @@ class _Transpiler:
             return _rt_call("_hywpy_set", expression)
         if kind == "map":
             return _rt_call("_hywpy_map", expression)
-        return expression
+        return self._wrap_typed_value(expression, type_tokens or [])
 
     def _translate_container_plain(
         self,
@@ -1726,16 +1976,17 @@ class _Transpiler:
             operands.append(current)
         lines: list[str] = []
         args: list[str] = []
+        print_name = _builtin_attr("print") if "print" in self._shadowed_builtins else "print"
         for operand in operands:
             if _is_endl(operand):
-                lines.append(_print_call(args, newline=True))
+                lines.append(_print_call(args, newline=True, print_name=print_name))
                 args = []
                 continue
             if _is_stream_manipulator(operand):
                 continue
             args.append(self._translate_cout_operand(operand))
         if args:
-            lines.append(_print_call(args, newline=False))
+            lines.append(_print_call(args, newline=False, print_name=print_name))
         return lines
 
     def _translate_cout_operand(self, tokens: list[CppToken]) -> str:
@@ -1751,7 +2002,7 @@ class _Transpiler:
             if token.kind == "id":
                 if token.text in {"true", "false"}:
                     return _rt_call("_hywpy_fmt", expression)
-                category = self._var_types.get(token.text)
+                category = self._var_types.get(self._resolve_name(token.text))
                 if category in {"int", "char", "string"}:
                     return expression
                 if category in {"bool", "float"}:
@@ -1789,7 +2040,10 @@ class _Transpiler:
                 "float": "read_float()",
                 "bool": "read_bool()",
             }.get(category or "", "read_token()")
-            lines.append(f"{target_text} = _hywpy_cin.{method}")
+            if category == "char":
+                lines.append(f"{target_text} = {_rt_call('_hywpy_char', f'_hywpy_cin.{method}')}")
+            else:
+                lines.append(f"{target_text} = _hywpy_cin.{method}")
         return lines
 
     # ------------------------------------------------------------- type hints
@@ -1837,6 +2091,20 @@ class _Transpiler:
         return ", ".join(rendered)
 
     # ------------------------------------------------------------- expressions
+    def _subscript_lvalue(
+        self,
+        tokens: list[CppToken],
+        index: int,
+    ) -> tuple[list[CppToken], list[CppToken], int] | None:
+        if index < 0 or index >= len(tokens):
+            return None
+        if tokens[index].kind != "id" or index + 1 >= len(tokens) or tokens[index + 1].text != "[":
+            return None
+        close = _find_matching(tokens, index + 1, "[", "]")
+        if close is None:
+            return None
+        return tokens[index : index + 1], tokens[index + 2 : close], close + 1
+
     def _translate_expr(self, tokens: list[CppToken]) -> str:
         if not tokens:
             return ""
@@ -1856,6 +2124,40 @@ class _Transpiler:
         while index < count:
             token = tokens[index]
             text = token.text
+            if text in {"++", "--"} and index + 1 < count:
+                lv = self._subscript_lvalue(tokens, index + 1)
+                if lv is not None:
+                    base_tokens, key_tokens, end = lv
+                    delta = "1" if text == "++" else "-1"
+                    base = self._translate_expr(base_tokens)
+                    key = self._translate_expr(key_tokens)
+                    pieces.append(_rt_call("_hywpy_pre_inc", base, key, delta))
+                    index = end
+                    continue
+            lv = self._subscript_lvalue(tokens, index)
+            if lv is not None:
+                base_tokens, key_tokens, end = lv
+                if end < count and tokens[end].text in {"++", "--"}:
+                    delta = "1" if tokens[end].text == "++" else "-1"
+                    base = self._translate_expr(base_tokens)
+                    key = self._translate_expr(key_tokens)
+                    pieces.append(_rt_call("_hywpy_post_inc", base, key, delta))
+                    index = end + 1
+                    continue
+            if token.kind == "str" and text.startswith("'"):
+                pieces.append(_rt_call("_hywpy_char", text))
+                index += 1
+                continue
+            if (
+                token.kind == "id"
+                and text == "string"
+                and index + 2 < count
+                and tokens[index + 1].text == "::"
+                and tokens[index + 2].text == "npos"
+            ):
+                pieces.append("-1")
+                index += 3
+                continue
             if text == "(":
                 close = _find_matching(tokens, index, "(", ")")
                 if close is not None:
@@ -1899,7 +2201,7 @@ class _Transpiler:
                 and tokens[index + 3].text == "("
                 and tokens[index + 4].text == ")"
             ):
-                pieces.append(f"len({text})")
+                pieces.append(f"{_builtin_attr('len')}({self._resolve_name(text)})")
                 index += 5
                 continue
             if text == "." and index + 2 < count and tokens[index + 1].text == "cast":
@@ -1922,6 +2224,15 @@ class _Transpiler:
                 and tokens[index + 2].kind == "id"
             ):
                 member = tokens[index + 2].text
+                if (
+                    member == "string"
+                    and index + 4 < count
+                    and tokens[index + 3].text == "::"
+                    and tokens[index + 4].text == "npos"
+                ):
+                    pieces.append("-1")
+                    index += 5
+                    continue
                 cursor = index + 3
                 template_end = cursor
                 if cursor < count and tokens[cursor].text == "<":
@@ -1942,8 +2253,16 @@ class _Transpiler:
                             pieces.append(items)
                         index = close + 1
                         continue
-                if member in {"string", "to_string"}:
-                    pieces.append("str")
+                if member in {"abs", "max", "min"}:
+                    pieces.append(_builtin_attr(member))
+                    index += 3
+                    continue
+                if member == "to_string":
+                    pieces.append(_builtin_attr("str"))
+                    index += 3
+                    continue
+                if member == "string":
+                    pieces.append(_rt_attr("_hywpy_string"))
                     index += 3
                     continue
                 pieces.append(member)
@@ -1971,7 +2290,7 @@ class _Transpiler:
                     index = close + 1
                     continue
             if text in {"++", "--"} and index + 1 < count and tokens[index + 1].kind == "id":
-                name = tokens[index + 1].text
+                name = self._resolve_name(tokens[index + 1].text)
                 sign = "+" if text == "++" else "-"
                 pieces.append(f"({name} := {name} {sign} 1)")
                 index += 2
@@ -1980,9 +2299,16 @@ class _Transpiler:
                 operator = tokens[index + 1].text
                 sign = "+" if operator == "++" else "-"
                 inverse = "-" if operator == "++" else "+"
-                pieces.append(f"({text} := {text} {sign} 1) {inverse} 1")
+                name = self._resolve_name(text)
+                pieces.append(f"({name} := {name} {sign} 1) {inverse} 1")
                 index += 2
                 continue
+            if token.kind == "id":
+                resolved = self._resolve_name(text)
+                if resolved != text:
+                    pieces.append(resolved)
+                    index += 1
+                    continue
             if text == "{":
                 close = _find_matching(tokens, index, "{", "}")
                 if close is not None:
@@ -2059,14 +2385,14 @@ def _begin_end_receiver(begin: list[CppToken], end: list[CppToken]) -> str | Non
 def _cast_function(type_tokens: list[CppToken]) -> str:
     names = {token.text for token in type_tokens if token.kind == "id"}
     if "string" in names:
-        return "str"
+        return _rt_attr("_hywpy_string")
     if names & {"float", "double"}:
-        return "float"
+        return _builtin_attr("float")
     if "bool" in names:
-        return "bool"
+        return _builtin_attr("bool")
     if "char" in names:
-        return "chr"
-    return "int"
+        return _rt_attr("_hywpy_char")
+    return _builtin_attr("int")
 
 
 def _cast_operand_end(tokens: list[CppToken], start: int) -> int | None:
@@ -2126,6 +2452,82 @@ def _function_param_names(header: str) -> set[str]:
         if _is_identifier(candidate):
             names.add(candidate)
     return names
+
+
+class _RawFunctionAssignmentVisitor(ast.NodeVisitor):
+    """Collect names assigned in a function body without entering nested scopes."""
+
+    def __init__(self) -> None:
+        self.assigned: set[str] = set()
+        self.declared_global: set[str] = set()
+
+    def visit_Name(self, node: ast.Name) -> None:
+        if isinstance(node.ctx, ast.Store):
+            self.assigned.add(node.id)
+
+    def visit_Global(self, node: ast.Global) -> None:
+        self.declared_global.update(node.names)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        return
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        return
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        return
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        return
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        return
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        return
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        return
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        return
+
+
+def _split_def_header(line: str) -> tuple[str, str | None]:
+    """Split ``def f(): suite`` into its header and optional inline suite."""
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    for index, char in enumerate(line):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in {"'", '"'}:
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif char == ":" and depth == 0:
+            header = line[: index + 1]
+            suite = line[index + 1 :].strip()
+            return header, suite or None
+    return line, None
+
+
+def _is_mutable_reference(tokens: list[CppToken]) -> bool:
+    if not tokens:
+        return False
+    type_tokens = tokens[:-1] if tokens[-1].kind == "id" else tokens
+    texts = [token.text for token in type_tokens]
+    if "&" not in texts and "&&" not in texts:
+        return False
+    return "const" not in texts
 
 
 def _declared_names(tokens: list[CppToken]) -> tuple[str, ...]:
@@ -2519,16 +2921,16 @@ def _is_stream_manipulator(tokens: list[CppToken]) -> bool:
     )
 
 
-def _print_call(args: list[str], *, newline: bool) -> str:
+def _print_call(args: list[str], *, newline: bool, print_name: str = "print") -> str:
     if not args:
-        return "print()"
+        return f"{print_name}()"
     if newline:
         if len(args) == 1:
-            return f"print({args[0]})"
-        return f'print({", ".join(args)}, sep="")'
+            return f"{print_name}({args[0]})"
+        return f'{print_name}({", ".join(args)}, sep="")'
     if len(args) == 1:
-        return f'print({args[0]}, end="")'
-    return f'print({", ".join(args)}, sep="", end="")'
+        return f'{print_name}({args[0]}, end="")'
+    return f'{print_name}({", ".join(args)}, sep="", end="")'
 
 
 def _unquote(text: str) -> str:
@@ -2561,6 +2963,18 @@ def _rt_ast_call(name: str, args: list[ast.expr]) -> ast.Call:
         ctx=ast.Load(),
     )
     return ast.Call(func=func, args=args, keywords=[])
+
+
+def _builtin_ast_attr(name: str) -> ast.expr:
+    return ast.Attribute(
+        value=ast.Call(
+            func=ast.Name(id="__import__", ctx=ast.Load()),
+            args=[ast.Constant(value="builtins")],
+            keywords=[],
+        ),
+        attr=name,
+        ctx=ast.Load(),
+    )
 
 
 class _LineSemanticTransformer(ast.NodeTransformer):
@@ -2602,7 +3016,7 @@ class _LineSemanticTransformer(ast.NodeTransformer):
         if isinstance(func, ast.Attribute) and func.attr in {"size", "length"} and not node.args:
             self.changed = True
             return ast.Call(
-                func=ast.Name(id="len", ctx=ast.Load()),
+                func=_builtin_ast_attr("len"),
                 args=[self.visit(func.value)],
                 keywords=[],
             )
