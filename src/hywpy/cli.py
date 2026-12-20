@@ -6,6 +6,7 @@ import argparse
 import platform
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -22,6 +23,7 @@ from hywpy.builder import (
     check_cpp_transpiled,
     check_module,
     check_native_cpp,
+    compile_cpp_transpiled,
     prepare_pure_python,
 )
 from hywpy.cache import CACHE_DIRNAME
@@ -89,6 +91,12 @@ def _build_parser() -> argparse.ArgumentParser:
     build.add_argument("-o", "--output", default=None, help="输出目录")
     build.add_argument("--host", choices=("cpp", "python", "mixed"), default=None)
     build.set_defaults(func=_cmd_build)
+
+    compile_parser = subparsers.add_parser("compile", help="编译为 C++ 可执行文件（.exe）")
+    compile_parser.add_argument("file", help="源文件路径（.hywpy / .cpp）")
+    compile_parser.add_argument("-o", "--output", default=None, help="输出目录")
+    compile_parser.add_argument("--host", choices=("cpp", "python", "mixed"), default=None)
+    compile_parser.set_defaults(func=_cmd_compile)
 
     run = subparsers.add_parser("run", help="构建并运行源文件")
     run.add_argument("--host", choices=("cpp", "python", "mixed"), default=None)
@@ -187,13 +195,53 @@ def _cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_compile(args: argparse.Namespace) -> int:
+    source = Path(args.file)
+    config, host = _resolve_target(source, args.host)
+    kind = _classify(host, source)
+    out_dir = Path(args.output) if args.output is not None else _default_build_dir(source, config)
+    cache_dir = _cache_root(source, config)
+    if kind == "hybrid-cpp":
+        result = compile_cpp_transpiled(
+            source,
+            output_dir=out_dir,
+            config=config,
+            cache_dir=cache_dir,
+        )
+        print(f"已编译: {source} -> {result.executable_path}")
+        print(f"C++ 源文件: {result.cpp_source_path}")
+        return 0
+    if kind == "pure-cpp":
+        native_result = build_native_cpp(
+            source,
+            output_dir=out_dir,
+            config=config,
+            cache_dir=cache_dir,
+        )
+        print(f"已编译: {source} -> {native_result.executable_path}")
+        return 0
+    raise HywpyError(
+        "E3005",
+        "compile 仅支持 C++ 宿主与纯 C++ 源文件",
+        hint="Python 宿主混合模式请使用 hywpy build；C++ 宿主 .hywpy 可直接使用 hywpy compile",
+    )
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     source = Path(args.file)
     config, host = _resolve_target(source, args.host)
     kind = _classify(host, source)
     if kind == "pure-python":
         command = _python_command(source, args.script_args)
-    else:
+        try:
+            return _run_process(command)
+        except OSError as exc:
+            raise HywpyError(
+                "E3005",
+                f"无法启动程序: {exc}",
+                hint="请检查解释器或可执行文件路径是否有效",
+            ) from exc
+    try:
         target = _build_target(
             source,
             _default_run_dir(source, config),
@@ -206,14 +254,24 @@ def _cmd_run(args: argparse.Namespace) -> int:
         else:
             assert target.entry_path is not None
             command = _python_command(target.entry_path, args.script_args)
-    try:
-        return _run_process(command)
-    except OSError as exc:
-        raise HywpyError(
-            "E3005",
-            f"无法启动程序: {exc}",
-            hint="请检查解释器或可执行文件路径是否有效",
-        ) from exc
+        try:
+            return _run_process(command)
+        except OSError as exc:
+            raise HywpyError(
+                "E3005",
+                f"无法启动程序: {exc}",
+                hint="请检查解释器或可执行文件路径是否有效",
+            ) from exc
+    finally:
+        _cleanup_run_cache(source, config)
+
+
+def _cleanup_run_cache(source: Path, config: ProjectConfig | None) -> None:
+    base = _base_dir(source, config)
+    for name in (CACHE_DIRNAME, ".hywcache"):
+        cache_dir = base / name
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
 
 
 def _run_process(command: Sequence[str]) -> int:

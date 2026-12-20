@@ -266,7 +266,7 @@ def test_e2e_pure_cpp_run_and_build(tmp_path, capsys):
 
     assert ran.returncode == 3, ran.stderr
     assert ran.stdout.strip() == "hello world"
-    assert (tmp_path / ".hywpycache").is_dir()
+    assert not (tmp_path / ".hywpycache").exists()
 
     out = tmp_path / "dist"
     built = _run_cli(tmp_path, "build", str(source), "-o", str(out))
@@ -321,7 +321,7 @@ def test_e2e_new_project_run_and_build(tmp_path):
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.splitlines() == ["7", "[5, 4, 3, 1, 1]"]
-    assert (project / ".hywpycache").is_dir()
+    assert not (project / ".hywpycache").exists()
 
     built_out = tmp_path / "dist"
     built = _run_cli(project, "build", "main.hywpy", "-o", str(built_out))
@@ -375,7 +375,7 @@ def test_e2e_cpp_host_run_and_build(tmp_path):
 
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.splitlines() == ["5 4 3 1 1", "50", "hello"]
-    assert (tmp_path / ".hywpycache").is_dir()
+    assert not (tmp_path / ".hywpycache").exists()
 
     out = tmp_path / "dist"
     built = _run_cli(tmp_path, "build", "--host", "cpp", str(source), "-o", str(out))
@@ -664,3 +664,162 @@ def test_omitted_config_host_still_autodetects_cpp(tmp_path):
     config, host = _resolve_target(source, None)
     assert config is not None and config.mode == "python"
     assert host == "python"
+
+
+@requires_gpp
+def test_compile_cpp_host_to_exe(tmp_path, capsys):
+    source = tmp_path / "counter.hywpy"
+    source.write_text(
+        "#include <iostream>\n"
+        "int main() {\n"
+        "    a = 0\n"
+        "    std::cin >> a;\n"
+        "    a = a + 15\n"
+        "    std::cout << a;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "compiled"
+
+    assert main(["compile", str(source), "-o", str(out)]) == 0
+
+    stdout = capsys.readouterr().out
+    assert "已编译" in stdout
+    assert "C++ 源文件" in stdout
+    executable = out / f"counter{executable_suffix()}"
+    assert executable.is_file()
+    assert (out / "counter.cpp").is_file()
+    completed = subprocess.run(
+        [str(executable)],
+        input="27\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=tmp_path,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "42"
+
+
+@requires_gpp
+def test_compile_pure_cpp_to_exe(tmp_path, capsys):
+    source = tmp_path / "native.cpp"
+    source.write_text(
+        '#include <iostream>\nint main() { std::cout << "native"; return 0; }\n',
+        encoding="utf-8",
+    )
+    out = tmp_path / "native_out"
+
+    assert main(["compile", str(source), "-o", str(out)]) == 0
+
+    assert "已编译" in capsys.readouterr().out
+    executable = out / f"native{executable_suffix()}"
+    completed = subprocess.run(
+        [str(executable)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=tmp_path,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "native"
+
+
+def test_compile_rejects_python_host(tmp_path, capsys):
+    source = tmp_path / "script.py"
+    source.write_text("print('hello')\n", encoding="utf-8")
+
+    assert main(["compile", str(source)]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error[E3005]" in captured.err
+    assert "仅支持 C++" in captured.err
+
+
+def test_run_cleans_hywpycache_and_legacy_hywcache(tmp_path):
+    source = tmp_path / "main.hywpy"
+    source.write_text(CPP_LOOKALIKE_HYWP, encoding="utf-8")
+    legacy = tmp_path / ".hywcache"
+    legacy.mkdir()
+    (legacy / "stale.txt").write_text("old", encoding="utf-8")
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "hywpy", "run", str(source)],
+        input="27\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "42"
+    assert not (tmp_path / ".hywpycache").exists()
+    assert not legacy.exists()
+    assert source.is_file()
+
+
+def test_run_cleans_cache_after_nonzero_exit(tmp_path):
+    source = tmp_path / "exit.hywpy"
+    source.write_text(
+        'int main() {\n    std::cout << "bye" << std::endl;\n    return 3;\n}\n',
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "hywpy", "run", str(source)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    )
+
+    assert completed.returncode == 3, completed.stderr
+    assert completed.stdout == "bye\n"
+    assert not (tmp_path / ".hywpycache").exists()
+
+
+@requires_gpp
+def test_compile_cpp_host_with_braced_python_def(tmp_path, capsys):
+    source = tmp_path / "add.hywpy"
+    source.write_text(
+        "#include <iostream>\n"
+        "def add(a, b) {\n"
+        "    return a + b\n"
+        "}\n"
+        "int main() {\n"
+        "    x = 0\n"
+        "    std::cin >> x;\n"
+        "    std::cout << add(x, 5) << std::endl;\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "compiled"
+
+    assert main(["compile", str(source), "-o", str(out)]) == 0
+    capsys.readouterr()
+
+    executable = out / f"add{executable_suffix()}"
+    completed = subprocess.run(
+        [str(executable)],
+        input="37\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=tmp_path,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "42\n"
