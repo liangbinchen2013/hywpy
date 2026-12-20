@@ -395,7 +395,7 @@ def test_e2e_cpp_host_run_and_build(tmp_path):
     assert not (out / f"app{executable_suffix()}").exists()
     transpiled = entry.read_text(encoding="utf-8")
     assert "import sys as _hywpy_sys" in transpiled
-    assert "argc = len(_hywpy_sys.argv)" in transpiled
+    assert "argc = __import__('builtins').len(_hywpy_sys.argv)" in transpiled
     assert "argv = _hywpy_sys.argv" in transpiled
     assert "describe([3, 1, 4, 1, 5])" in transpiled
     assert "scale(5)" in transpiled

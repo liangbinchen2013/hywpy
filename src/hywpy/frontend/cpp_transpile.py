@@ -42,6 +42,7 @@ _MULTI_OPS = (
     "<<=",
     ">>=",
     "//",
+    "**",
     "++",
     "--",
     "<<",
@@ -270,6 +271,22 @@ class _OutLine:
     raw: bool = False
     declared: tuple[str, ...] = ()
     inline: bool = False
+
+
+@dataclass(frozen=True)
+class _ClassField:
+    """A field declared inside a dialect ``class`` / ``struct`` body."""
+
+    name: str
+    type_tokens: list[CppToken]
+    default_tokens: list[CppToken] | None
+    line: int
+
+
+_ACCESS_LABELS = frozenset({"public", "private", "protected"})
+_METHOD_MODIFIERS = frozenset(
+    {"virtual", "inline", "static", "explicit", "constexpr", "friend", "extern"}
+)
 
 
 def tokenize_cpp(code: str) -> list[CppToken]:
@@ -682,6 +699,12 @@ class _Transpiler:
         self._scope_aliases: list[dict[str, str]] = [{}]
         self._block_depth = 0
         self._scope_counter = 0
+        self._field_scopes: list[dict[str, str]] = []
+        self._local_name_scopes: list[set[str]] = []
+        self._known_classes: set[str] = set()
+        for index, token in enumerate(tokens[:-1]):
+            if token.text in {"class", "struct"} and tokens[index + 1].kind == "id":
+                self._known_classes.add(tokens[index + 1].text)
         raw_text = "\n".join(text for raw in raw_blocks for _, text in raw.lines)
         shadowed = set(re.findall(r"\bdef\s+([A-Za-z_]\w*)\s*\(", raw_text))
         builtin_names = {"print", "abs", "max", "min", "str", "len"}
@@ -694,7 +717,28 @@ class _Transpiler:
         for scope in reversed(self._scope_aliases):
             if name in scope:
                 return scope[name]
+        if name == "this" and self._field_scopes:
+            return "self"
+        if self._local_name_scopes and name in self._local_name_scopes[-1]:
+            return name
+        for members in reversed(self._field_scopes):
+            if name in members:
+                return members[name]
         return name
+
+    def _mark_local(self, name: str) -> None:
+        if self._local_name_scopes:
+            self._local_name_scopes[-1].add(name)
+
+    @contextmanager
+    def _method_scope(self, members: Mapping[str, str], local_names: set[str]):
+        self._field_scopes.append(dict(members))
+        self._local_name_scopes.append(set(local_names))
+        try:
+            yield
+        finally:
+            self._field_scopes.pop()
+            self._local_name_scopes.pop()
 
     def _fresh_name(self, base: str) -> str:
         self._scope_counter += 1
@@ -714,6 +758,7 @@ class _Transpiler:
             current[name] = target
         else:
             target = name
+        self._mark_local(name)
         self._record_declared_type(target, type_tokens, rhs)
         return target
 
@@ -722,8 +767,12 @@ class _Transpiler:
             self._block_depth > 0
             or name in self._var_types
             or any(name in scope for scope in self._scope_aliases)
+            or (self._field_scopes and name in self._field_scopes[-1])
         ):
-            return self._fresh_name(name)
+            target = self._fresh_name(name)
+            self._mark_local(target)
+            return target
+        self._mark_local(name)
         return name
 
     @contextmanager
@@ -994,13 +1043,18 @@ class _Transpiler:
         index = 0
         while index < len(out):
             item = out[index]
-            if item.raw or item.level != 0 or not item.text.startswith("def "):
+            is_function = not item.raw and item.level == 0 and item.text.startswith("def ")
+            is_class = not item.raw and item.level == 0 and item.text.startswith("class ")
+            if not (is_function or is_class):
                 index += 1
                 continue
             end = index + 1
             while end < len(out) and not out[end].raw and out[end].level > 0:
                 end += 1
-            name = item.text[4:].split("(", 1)[0].strip()
+            if is_function:
+                name = item.text[4:].split("(", 1)[0].strip()
+            else:
+                name = item.text[6:].split(":", 1)[0].strip()
             if _is_identifier(name):
                 blocks.append((index, end, name))
             index = end
@@ -1012,6 +1066,8 @@ class _Transpiler:
             for pos in range(start):
                 if pattern.search(out[pos].text):
                     target = pos
+                    while target > 0 and out[target].level > 0:
+                        target -= 1
                     break
             if target is not None:
                 moves.append((start, end, target))
@@ -1049,6 +1105,462 @@ class _Transpiler:
             source += "\n"
         return GeneratedPython(source=source, line_map=tuple(line_map), imported_names=())
 
+    def _translate_field_default(self, field: _ClassField) -> str:
+        if field.default_tokens is not None:
+            if field.type_tokens:
+                return self._translate_initializer(
+                    field.default_tokens,
+                    type_tokens=field.type_tokens,
+                )
+            return self._translate_expr(field.default_tokens)
+        if field.type_tokens:
+            return self._default_initializer(field.type_tokens)
+        return "None"
+
+    def _parse_class_field_decl(self, member_tokens: list[CppToken]) -> list[_ClassField]:
+        if not member_tokens:
+            return []
+        parts = _split_top_level(member_tokens, ",", angle_aware=True)
+        fields: list[_ClassField] = []
+        base_type: list[CppToken] | None = None
+        for index, part in enumerate(parts):
+            if not part:
+                continue
+            assignment = _find_top_level_assignment(part)
+            if assignment is not None:
+                if assignment[1] != "=":
+                    return []
+                lhs = assignment[0]
+                default = assignment[2] or None
+            else:
+                lhs = part
+                default = None
+            if index == 0:
+                declaration = _parse_decl_lhs(lhs)
+                if declaration is not None:
+                    name, type_tokens = declaration
+                    base_type = type_tokens
+                elif len(lhs) == 1 and lhs[0].kind == "id":
+                    name = lhs[0].text
+                    type_tokens = []
+                    base_type = None
+                else:
+                    return []
+                fields.append(
+                    _ClassField(
+                        name=name,
+                        type_tokens=list(type_tokens),
+                        default_tokens=list(default) if default else None,
+                        line=member_tokens[0].line,
+                    )
+                )
+            else:
+                if len(lhs) != 1 or lhs[0].kind != "id":
+                    return []
+                fields.append(
+                    _ClassField(
+                        name=lhs[0].text,
+                        type_tokens=list(base_type or []),
+                        default_tokens=list(default) if default else None,
+                        line=member_tokens[0].line,
+                    )
+                )
+        return fields
+
+    def _scan_class_body(
+        self,
+        open_index: int,
+        close_index: int,
+        class_name: str,
+    ) -> tuple[list[_ClassField], set[str], list[tuple[int, int, str]]]:
+        tokens = self._tokens
+        fields: list[_ClassField] = []
+        method_names: set[str] = set()
+        spans: list[tuple[int, int, str]] = []
+        i = open_index + 1
+        while i < close_index:
+            token = tokens[i]
+            if token.text == ";":
+                i += 1
+                continue
+            if token.text in _ACCESS_LABELS and i + 1 < close_index and tokens[i + 1].text == ":":
+                i += 2
+                continue
+            stmt_start = i
+            paren = 0
+            bracket = 0
+            body_open: int | None = None
+            j = i
+            while j < close_index:
+                current = tokens[j]
+                text = current.text
+                if (
+                    j > stmt_start
+                    and paren == 0
+                    and bracket == 0
+                    and current.line > tokens[j - 1].line
+                    and _implicit_break(tokens[j - 1], current)
+                ):
+                    previous = tokens[j - 1].text
+                    continues_method = previous == ":" or (
+                        previous in {")", "const", "noexcept", "override", "final"}
+                        and text in {"{", ":", "const", "noexcept", "override", "final"}
+                    )
+                    if not continues_method:
+                        break
+                if text in {"(", "["}:
+                    if text == "(":
+                        paren += 1
+                    else:
+                        bracket += 1
+                    j += 1
+                    continue
+                if text in {")", "]"}:
+                    if text == ")":
+                        paren = max(0, paren - 1)
+                    else:
+                        bracket = max(0, bracket - 1)
+                    j += 1
+                    continue
+                if paren == 0 and bracket == 0:
+                    if text == ";":
+                        j += 1
+                        break
+                    if text == "{":
+                        header = tokens[stmt_start:j]
+                        close = _find_matching(tokens, j, "{", "}")
+                        if close is None or close >= close_index:
+                            raise self._error(
+                                current,
+                                "类成员缺少匹配的 '}'",
+                                hint="请检查方法或初始化列表的大括号是否成对",
+                            )
+                        if _class_header_is_method(header, class_name):
+                            body_open = j
+                            j = close + 1
+                            break
+                        j = close + 1
+                        continue
+                j += 1
+            member_tokens = list(tokens[stmt_start:j])
+            if member_tokens and member_tokens[-1].text == ";":
+                member_tokens = member_tokens[:-1]
+            if body_open is not None:
+                header = tokens[stmt_start:body_open]
+                name = _class_method_name(header, class_name)
+                if name is not None:
+                    method_names.add(name)
+                    spans.append((stmt_start, j, "method"))
+                else:
+                    spans.append((stmt_start, j, "skip"))
+            else:
+                parsed = self._parse_class_field_decl(member_tokens)
+                if parsed:
+                    fields.extend(parsed)
+                    spans.append((stmt_start, j, "field"))
+                else:
+                    spans.append((stmt_start, j, "skip"))
+            i = max(j, stmt_start + 1)
+        return fields, method_names, spans
+
+    def _parse_class(self, indent: int, kind: str) -> None:
+        keyword = self._advance()
+        name_token = self._peek()
+        if name_token is None or name_token.kind != "id":
+            raise self._error(
+                keyword,
+                f"'{kind}' 后缺少类名",
+                hint="请使用大括号写法：class Name { ... } 或 struct Name { ... }",
+            )
+        self._advance()
+        class_name = name_token.text
+        brace = self._peek()
+        if brace is None or brace.text != "{":
+            raise self._error(
+                keyword,
+                f"{kind} {class_name} 缺少 '{{'",
+                hint="方言类请使用大括号写法：class Name { 字段/方法 } 或 struct Name { 字段 }",
+            )
+        self._advance()
+        open_index = self._pos - 1
+        close_index = _find_matching(self._tokens, open_index, "{", "}")
+        if close_index is None:
+            raise self._error(brace, "类定义缺少匹配的 '}'", hint="请检查类定义的大括号是否成对")
+        fields, member_names, spans = self._scan_class_body(
+            open_index,
+            close_index,
+            class_name,
+        )
+        members = {name: f"self.{name}" for name in member_names}
+        for field in fields:
+            members[field.name] = f"self.{field.name}"
+        self._emit(f"class {class_name}:", name_token.line, indent)
+        body_start = len(self._out)
+        span_map = {start: (end, member_kind) for start, end, member_kind in spans}
+        while self._pos < close_index:
+            token = self._peek()
+            if token is None:
+                break
+            if token.text == ";":
+                self._advance()
+                continue
+            if (
+                token.text in _ACCESS_LABELS
+                and self._peek(1) is not None
+                and self._peek(1).text == ":"
+            ):
+                self._advance()
+                self._advance()
+                continue
+            info = span_map.get(self._pos)
+            if info is None:
+                self._advance()
+                continue
+            end, member_kind = info
+            if member_kind == "method":
+                before = self._pos
+                self._parse_class_method(indent + 1, class_name, members)
+                if self._pos <= before:
+                    self._pos = end
+            else:
+                self._pos = end
+        self._pos = close_index + 1
+        has_init = "__init__" in member_names
+        inserted: list[_OutLine] = []
+        if fields:
+            if not has_init:
+                params = ", ".join(f"{field.name}=None" for field in fields)
+                if params:
+                    signature = f"def __init__(self, {params}):"
+                else:
+                    signature = "def __init__(self):"
+                inserted.append(_OutLine(signature, name_token.line, indent + 1))
+                for field in fields:
+                    default_expr = self._translate_field_default(field)
+                    assignment = (
+                        f"self.{field.name} = ({default_expr} if {field.name} is None "
+                        f"else {field.name})"
+                    )
+                    inserted.append(_OutLine(assignment, field.line, indent + 2))
+            else:
+                for field in fields:
+                    if field.name in member_names:
+                        continue
+                    default_expr = self._translate_field_default(field)
+                    inserted.append(
+                        _OutLine(f"{field.name} = {default_expr}", field.line, indent + 1)
+                    )
+        if inserted:
+            self._out[body_start:body_start] = inserted
+        if len(self._out) == body_start:
+            self._emit("pass", name_token.line, indent + 1)
+
+    def _parse_class_method(
+        self,
+        indent: int,
+        class_name: str,
+        members: Mapping[str, str],
+    ) -> None:
+        start_token = self._peek()
+        if start_token is None:
+            return
+        if start_token.text == "def":
+            header_token = self._advance()
+            name_token = self._peek()
+            if name_token is None or name_token.kind != "id":
+                raise self._error(
+                    start_token, "def 后缺少方法名", hint="请写成 def name(self, ...) { ... }"
+                )
+            self._advance()
+            open_token = self._peek()
+            if open_token is None or open_token.text != "(":
+                raise self._error(
+                    start_token, "方法名后缺少 '('", hint="请写成 def name(self, ...) { ... }"
+                )
+            open_index = self._pos
+            close_index = _find_matching(self._tokens, open_index, "(", ")")
+            if close_index is None:
+                raise self._error(
+                    open_token, "方法参数圆括号未闭合", hint="请检查 '(' 与 ')' 是否成对"
+                )
+            params = self._tokens[open_index + 1 : close_index]
+            if close_index + 1 >= len(self._tokens):
+                raise self._error(
+                    start_token, "方法缺少 '{' 或 ':'", hint="请在参数列表后写 { ... }"
+                )
+            marker = self._tokens[close_index + 1]
+            if marker.text not in {"{", ":"}:
+                raise self._error(
+                    start_token, "方法缺少 '{' 或 ':'", hint="请在参数列表后写 { ... }"
+                )
+            self._pos = close_index + 2
+            params_text = self._translate_params(params)
+            self._emit(f"def {name_token.text}({params_text}):", name_token.line, indent)
+            local_names = set(_param_names(params))
+            with self._method_scope(members, local_names):
+                if marker.text == "{":
+                    produced = self._parse_braced_content(marker, indent + 1, in_function=True)
+                    if not produced:
+                        self._emit("pass", marker.line, indent + 1)
+                else:
+                    self._parse_python_block(
+                        indent + 1,
+                        header_token=header_token,
+                        in_function=True,
+                    )
+            return
+        if start_token.text == "~":
+            self._advance()
+            name_token = self._peek()
+            if name_token is not None and name_token.kind == "id":
+                self._advance()
+            open_token = self._peek()
+            if open_token is None or open_token.text != "(":
+                raise self._error(start_token, "析构函数缺少 '('", hint="请写成 ~类名() { ... }")
+            open_index = self._pos
+            close_index = _find_matching(self._tokens, open_index, "(", ")")
+            if close_index is None:
+                raise self._error(open_token, "析构函数圆括号未闭合", hint="请检查括号是否成对")
+            marker_index = close_index + 1
+            while marker_index < len(self._tokens) and self._tokens[marker_index].text in {
+                "const",
+                "noexcept",
+                "override",
+                "final",
+            }:
+                marker_index += 1
+            if marker_index >= len(self._tokens) or self._tokens[marker_index].text not in {
+                "{",
+                ":",
+            }:
+                raise self._error(start_token, "析构函数缺少 '{'", hint="请写成 ~类名() { ... }")
+            marker = self._tokens[marker_index]
+            self._pos = marker_index + 1
+            self._emit("def __del__(self):", start_token.line, indent)
+            with self._method_scope(members, {"self"}):
+                if marker.text == "{":
+                    produced = self._parse_braced_content(marker, indent + 1, in_function=True)
+                    if not produced:
+                        self._emit("pass", marker.line, indent + 1)
+                else:
+                    self._parse_python_block(
+                        indent + 1,
+                        header_token=start_token,
+                        in_function=True,
+                    )
+            return
+        while (
+            self._peek() is not None
+            and self._peek().text in _METHOD_MODIFIERS
+            and self._peek(1) is not None
+            and self._peek(1).text != "("
+        ):
+            self._advance()
+        tokens = self._tokens
+        cursor = self._pos
+        while cursor < len(tokens) and tokens[cursor].text != "(":
+            if tokens[cursor].text in {";", "{", "}"}:
+                raise self._error(
+                    start_token, "无法识别的类成员声明", hint="支持字段声明、方法和构造函数"
+                )
+            cursor += 1
+        if cursor >= len(tokens):
+            raise self._error(
+                start_token, "无法识别的类成员声明", hint="支持字段声明、方法和构造函数"
+            )
+        before = tokens[self._pos : cursor]
+        if not before or before[-1].kind != "id":
+            raise self._error(
+                start_token, "无法识别的方法名", hint="请写成 返回类型 名称(参数) { ... }"
+            )
+        name_token = before[-1]
+        method_name = name_token.text
+        is_constructor = len(before) == 1 and method_name == class_name
+        open_token = tokens[cursor]
+        close_index = _find_matching(tokens, cursor, "(", ")")
+        if close_index is None:
+            raise self._error(open_token, "方法参数圆括号未闭合", hint="请检查 '(' 与 ')' 是否成对")
+        params = tokens[cursor + 1 : close_index]
+        marker_index = close_index + 1
+        while marker_index < len(tokens) and tokens[marker_index].text in {
+            "const",
+            "noexcept",
+            "override",
+            "final",
+        }:
+            marker_index += 1
+        init_entries: list[tuple[str, list[CppToken]]] = []
+        if is_constructor and marker_index < len(tokens) and tokens[marker_index].text == ":":
+            scan = marker_index + 1
+            depth = 0
+            brace_index: int | None = None
+            while scan < len(tokens):
+                text = tokens[scan].text
+                if text in {"(", "["}:
+                    depth += 1
+                elif text in {")", "]"}:
+                    depth = max(0, depth - 1)
+                elif depth == 0 and text == "{":
+                    brace_index = scan
+                    break
+                elif depth == 0 and text == ";":
+                    break
+                scan += 1
+            if brace_index is None:
+                raise self._error(
+                    start_token, "构造函数初始化列表缺少 '{'", hint="请检查构造函数体"
+                )
+            init_tokens = tokens[marker_index + 1 : brace_index]
+            for part in _split_top_level(init_tokens, ","):
+                if not part:
+                    continue
+                if len(part) >= 3 and part[0].kind == "id" and part[1].text in {"(", "{"}:
+                    closing = ")" if part[1].text == "(" else "}"
+                    end = _find_matching(part, 1, part[1].text, closing)
+                    if end is not None:
+                        init_entries.append((part[0].text, part[2:end]))
+            marker_index = brace_index
+        if marker_index >= len(tokens):
+            raise self._error(
+                start_token, "方法缺少 '{'", hint="请写成 返回类型 名称(参数) { ... }"
+            )
+        marker = tokens[marker_index]
+        if marker.text == ";":
+            self._pos = marker_index + 1
+            return
+        if marker.text not in {"{", ":"}:
+            raise self._error(
+                start_token, "方法缺少 '{' 或 ':'", hint="请写成 返回类型 名称(参数) { ... }"
+            )
+        params_text = self._translate_params(params)
+        full_params = "self" if not params_text else f"self, {params_text}"
+        emitted_name = "__init__" if is_constructor else method_name
+        self._emit(f"def {emitted_name}({full_params}):", name_token.line, indent)
+        local_names = set(_param_names(params))
+        local_names.add("self")
+        self._pos = marker_index + 1
+        with self._method_scope(members, local_names):
+            before_emit = len(self._out)
+            for field_name, arg_tokens in init_entries:
+                expression = self._translate_expr(arg_tokens) if arg_tokens else "None"
+                self._emit(
+                    f"self.{field_name} = {expression}",
+                    name_token.line,
+                    indent + 1,
+                )
+            if marker.text == "{":
+                produced = self._parse_braced_content(marker, indent + 1, in_function=True)
+                if not produced and len(self._out) == before_emit:
+                    self._emit("pass", marker.line, indent + 1)
+            else:
+                self._parse_python_block(
+                    indent + 1,
+                    header_token=start_token,
+                    in_function=True,
+                )
+                if len(self._out) == before_emit:
+                    self._emit("pass", start_token.line, indent + 1)
+
     # ------------------------------------------------------------------ parser
     def _parse_statement(self, indent: int, *, in_function: bool) -> None:
         token = self._peek()
@@ -1083,19 +1595,14 @@ class _Transpiler:
                 f"暂不支持 switch 语句（'{text}'）",
                 hint="请改用 if / elif / else 链式判断",
             )
-        if text in {
-            "struct",
-            "class",
-            "typedef",
-            "template",
-            "namespace",
-            "enum",
-            "union",
-        }:
+        if text in {"class", "struct"}:
+            self._parse_class(indent, text)
+            return
+        if text in {"typedef", "template", "namespace", "enum", "union"}:
             raise self._error(
                 token,
                 f"暂不支持 C++ 复合类型/声明（'{text}'）",
-                hint="请将复杂 C++ 类型改写到原生 C++ .cpp 文件，或使用简单变量与 Python dict/list",
+                hint="请改用 class/struct 简单字段与方法，或把复杂模板改写到原生 C++ .cpp 文件",
             )
         if text == "else":
             raise self._error(token, "else 没有对应的 if")
@@ -1297,8 +1804,11 @@ class _Transpiler:
                     "无法识别的 Python for 循环头部",
                     hint="Python 风格请写成 for 变量 in 可迭代对象:",
                 )
+            for target_token in header[:in_index]:
+                if target_token.kind == "id":
+                    self._mark_local(target_token.text)
             target = self._translate_expr(header[:in_index])
-            iterable = self._translate_expr(header[in_index + 1 :])
+            iterable = self._translate_for_iterable(header[in_index + 1 :])
             self._emit(f"for {target} in {iterable}:", keyword.line, indent)
             self._parse_python_block(
                 indent + 1,
@@ -1318,8 +1828,10 @@ class _Transpiler:
             if _is_mutable_reference(left):
                 self._scope_counter += 1
                 index_name = f"_hywpy_idx_{self._scope_counter}"
+                range_fn = _builtin_attr("range")
+                len_fn = _builtin_attr("len")
                 self._emit(
-                    f"for {index_name} in range(len({iterable})):",
+                    f"for {index_name} in {range_fn}({len_fn}({iterable})):",
                     keyword.line,
                     indent,
                 )
@@ -1355,7 +1867,11 @@ class _Transpiler:
             if range_loop is not None:
                 name, range_expr = range_loop
                 target = loop_bindings.get(name, name)
-                self._emit(f"for {target} in range({range_expr}):", keyword.line, indent)
+                self._emit(
+                    f"for {target} in {_builtin_attr('range')}({range_expr}):",
+                    keyword.line,
+                    indent,
+                )
                 self._parse_body(indent + 1, in_function=in_function)
                 return
             for part in _split_top_level(init, ",") if init else []:
@@ -1474,6 +1990,14 @@ class _Transpiler:
         name = decl[0] if decl is not None else (lhs[0].text if len(lhs) == 1 else None)
         if name is None or not _is_identifier(name):
             return None
+        if (
+            decl is None
+            and self._field_scopes
+            and name in self._field_scopes[-1]
+            and not (self._local_name_scopes and name in self._local_name_scopes[-1])
+        ):
+            return None
+        self._mark_local(name)
         step_text = _step_for(step, name)
         if step_text is None:
             return None
@@ -1499,6 +2023,51 @@ class _Transpiler:
         if decl is not None:
             self._record_declared_type(name, decl[1], start_tokens)
         return name, args
+
+    def _translate_custom_call(self, class_name: str, arg_tokens: list[CppToken]) -> str:
+        if not arg_tokens:
+            return f"{class_name}()"
+        parts = _split_top_level(arg_tokens, ",")
+        args = ", ".join(self._translate_expr(part) for part in parts if part)
+        return f"{class_name}({args})"
+
+    def _parse_custom_decl_lhs(
+        self,
+        tokens: list[CppToken],
+    ) -> tuple[str, str] | None:
+        if len(tokens) < 2:
+            return None
+        name_token = tokens[-1]
+        if name_token.kind != "id":
+            return None
+        prefix = tokens[:-1]
+        if len(prefix) == 1 and prefix[0].kind == "id" and prefix[0].text in self._known_classes:
+            return name_token.text, prefix[0].text
+        if (
+            len(prefix) >= 2
+            and prefix[-1].kind == "id"
+            and prefix[-1].text in self._known_classes
+            and all(token.text in {"const", "static", "constexpr"} for token in prefix[:-1])
+        ):
+            return name_token.text, prefix[-1].text
+        return None
+
+    def _parse_custom_ctor_decl(
+        self,
+        tokens: list[CppToken],
+    ) -> tuple[str, str, list[CppToken]] | None:
+        if len(tokens) < 4 or tokens[0].kind != "id":
+            return None
+        class_name = tokens[0].text
+        if class_name not in self._known_classes:
+            return None
+        name_token = tokens[1]
+        if name_token.kind != "id" or tokens[2].text != "(":
+            return None
+        close = _find_matching(tokens, 2, "(", ")")
+        if close != len(tokens) - 1:
+            return None
+        return class_name, name_token.text, tokens[3:close]
 
     def _try_parse_function(self, indent: int) -> bool:
         start = self._pos
@@ -1541,7 +2110,14 @@ class _Transpiler:
             return False
         name_token = before[-1]
         type_tokens = before[:-1]
-        if name_token.kind != "id" or not _is_type_spec(type_tokens):
+        if name_token.kind != "id" or not (
+            _is_type_spec(type_tokens)
+            or (
+                len(type_tokens) == 1
+                and type_tokens[0].kind == "id"
+                and type_tokens[0].text in self._known_classes
+            )
+        ):
             return False
         close = _find_matching(tokens, cursor, "(", ")")
         if close is None:
@@ -1584,6 +2160,19 @@ class _Transpiler:
             self._emit("pass", marker.line, indent + 1)
         return True
 
+    def _translate_for_iterable(self, tokens: list[CppToken]) -> str:
+        if (
+            len(tokens) >= 3
+            and tokens[0].kind == "id"
+            and tokens[0].text == "range"
+            and tokens[1].text == "("
+        ):
+            close = _find_matching(tokens, 1, "(", ")")
+            if close == len(tokens) - 1:
+                inner = self._translate_expr(tokens[2:close])
+                return f"{_builtin_attr('range')}({inner})"
+        return self._translate_expr(tokens)
+
     def _emit_main_args(self, params: list[CppToken], orig_line: int, indent: int) -> None:
         names = _param_names(params)
         if "argc" not in names and "argv" not in names:
@@ -1597,7 +2186,7 @@ class _Transpiler:
             )
             self._sys_imported = True
         if "argc" in names:
-            self._emit("argc = len(_hywpy_sys.argv)", orig_line, indent)
+            self._emit(f"argc = {_builtin_attr('len')}(_hywpy_sys.argv)", orig_line, indent)
         if "argv" in names:
             self._emit("argv = _hywpy_sys.argv", orig_line, indent)
 
@@ -1720,6 +2309,13 @@ class _Transpiler:
                 right = self._translate_expr(parts[1])
                 return [f"{left}, {right} = {right}, {left}"]
 
+        custom_ctor = self._parse_custom_ctor_decl(tokens)
+        if custom_ctor is not None:
+            class_name, name, arg_tokens = custom_ctor
+            target = self._declare_variable(name, [tokens[0]], arg_tokens)
+            initializer = self._translate_custom_call(class_name, arg_tokens)
+            return [f"{target} = {initializer}"]
+
         constructor = _parse_ctor_decl(tokens)
         if constructor is not None:
             name, type_tokens, arg_tokens = constructor
@@ -1728,6 +2324,12 @@ class _Transpiler:
             initializer = self._wrap_typed_value(initializer, type_tokens)
             return [f"{target} = {initializer}"]
 
+        custom_declaration = self._parse_custom_decl_lhs(tokens)
+        if custom_declaration is not None:
+            name, class_name = custom_declaration
+            target = self._declare_variable(name, [tokens[0]], None)
+            return [f"{target} = {class_name}()"]
+
         multi_declaration = self._translate_multi_declaration(tokens)
         if multi_declaration is not None:
             return multi_declaration
@@ -1735,6 +2337,17 @@ class _Transpiler:
         assignment = _find_top_level_assignment(tokens)
         if assignment is not None:
             lhs, operator, rhs = assignment
+            custom_declaration = self._parse_custom_decl_lhs(lhs)
+            if custom_declaration is not None:
+                name, _class_name = custom_declaration
+                if operator != "=":
+                    raise self._error(
+                        lhs[-1],
+                        f"不支持的声明赋值运算符 '{operator}'",
+                        hint="对象变量声明请使用 '类型 名称 = 初始值;' 形式",
+                    )
+                target = self._declare_variable(name, [lhs[0]], rhs)
+                return [f"{target} = {self._translate_expr(rhs)}"]
             declaration = _parse_decl_lhs(lhs)
             if declaration is not None:
                 name, type_tokens = declaration
@@ -2095,15 +2708,39 @@ class _Transpiler:
         self,
         tokens: list[CppToken],
         index: int,
-    ) -> tuple[list[CppToken], list[CppToken], int] | None:
+    ) -> tuple[list[CppToken], list[list[CppToken]], int] | None:
         if index < 0 or index >= len(tokens):
             return None
         if tokens[index].kind != "id" or index + 1 >= len(tokens) or tokens[index + 1].text != "[":
             return None
-        close = _find_matching(tokens, index + 1, "[", "]")
-        if close is None:
+        keys: list[list[CppToken]] = []
+        cursor = index + 1
+        while cursor < len(tokens) and tokens[cursor].text == "[":
+            close = _find_matching(tokens, cursor, "[", "]")
+            if close is None:
+                return None
+            keys.append(tokens[cursor + 1 : close])
+            cursor = close + 1
+        if not keys:
             return None
-        return tokens[index : index + 1], tokens[index + 2 : close], close + 1
+        return tokens[index : index + 1], keys, cursor
+
+    def _emit_subscript_inc(
+        self,
+        root_tokens: list[CppToken],
+        key_groups: list[list[CppToken]],
+        delta: str,
+        *,
+        postfix: bool,
+    ) -> str:
+        base = self._translate_expr(root_tokens)
+        keys = [self._translate_expr(group) for group in key_groups]
+        if len(keys) == 1:
+            helper = "_hywpy_post_inc" if postfix else "_hywpy_pre_inc"
+            return _rt_call(helper, base, keys[0], delta)
+        helper = "_hywpy_post_inc_path" if postfix else "_hywpy_pre_inc_path"
+        key_list = "[" + ", ".join(keys) + "]"
+        return _rt_call(helper, base, key_list, delta)
 
     def _translate_expr(self, tokens: list[CppToken]) -> str:
         if not tokens:
@@ -2127,21 +2764,31 @@ class _Transpiler:
             if text in {"++", "--"} and index + 1 < count:
                 lv = self._subscript_lvalue(tokens, index + 1)
                 if lv is not None:
-                    base_tokens, key_tokens, end = lv
+                    base_tokens, key_groups, end = lv
                     delta = "1" if text == "++" else "-1"
-                    base = self._translate_expr(base_tokens)
-                    key = self._translate_expr(key_tokens)
-                    pieces.append(_rt_call("_hywpy_pre_inc", base, key, delta))
+                    pieces.append(
+                        self._emit_subscript_inc(
+                            base_tokens,
+                            key_groups,
+                            delta,
+                            postfix=False,
+                        )
+                    )
                     index = end
                     continue
             lv = self._subscript_lvalue(tokens, index)
             if lv is not None:
-                base_tokens, key_tokens, end = lv
+                base_tokens, key_groups, end = lv
                 if end < count and tokens[end].text in {"++", "--"}:
                     delta = "1" if tokens[end].text == "++" else "-1"
-                    base = self._translate_expr(base_tokens)
-                    key = self._translate_expr(key_tokens)
-                    pieces.append(_rt_call("_hywpy_post_inc", base, key, delta))
+                    pieces.append(
+                        self._emit_subscript_inc(
+                            base_tokens,
+                            key_groups,
+                            delta,
+                            postfix=True,
+                        )
+                    )
                     index = end + 1
                     continue
             if token.kind == "str" and text.startswith("'"):
@@ -2303,7 +2950,21 @@ class _Transpiler:
                 pieces.append(f"({name} := {name} {sign} 1) {inverse} 1")
                 index += 2
                 continue
+            if (
+                token.kind == "id"
+                and text == "this"
+                and index + 2 < count
+                and tokens[index + 1].text in {"->", "."}
+                and tokens[index + 2].kind == "id"
+            ):
+                pieces.append(f"self.{tokens[index + 2].text}")
+                index += 3
+                continue
             if token.kind == "id":
+                if index > 0 and tokens[index - 1].text in {".", "->", "::"}:
+                    pieces.append({"->": ".", "::": "."}.get(text, text))
+                    index += 1
+                    continue
                 resolved = self._resolve_name(text)
                 if resolved != text:
                     pieces.append(resolved)
@@ -2439,6 +3100,59 @@ def _plain_assignment_target(text: str) -> str | None:
     return match.group(1)
 
 
+def _strip_method_modifiers(tokens: list[CppToken]) -> list[CppToken]:
+    index = 0
+    while index < len(tokens) and tokens[index].text in _METHOD_MODIFIERS:
+        index += 1
+    return tokens[index:]
+
+
+def _class_header_is_method(header: list[CppToken], class_name: str) -> bool:
+    if not header:
+        return False
+    if header[0].text in {"def", "~"}:
+        return True
+    stripped = _strip_method_modifiers(header)
+    if not stripped:
+        return False
+    for index, token in enumerate(stripped):
+        if token.text == "(":
+            close = _find_matching(stripped, index, "(", ")")
+            if close is None:
+                return False
+            before = stripped[:index]
+            if not before or before[-1].kind != "id":
+                return False
+            if any(item.text == "=" for item in before):
+                return False
+            if len(before) == 1 and before[-1].text != class_name:
+                return False
+            return True
+    return False
+
+
+def _class_method_name(header: list[CppToken], class_name: str) -> str | None:
+    stripped = _strip_method_modifiers(header)
+    if not stripped:
+        return None
+    if stripped[0].text == "def":
+        if len(stripped) >= 2 and stripped[1].kind == "id":
+            return stripped[1].text
+        return None
+    if stripped[0].text == "~":
+        return "__del__"
+    for index, token in enumerate(stripped):
+        if token.text == "(":
+            before = stripped[:index]
+            if not before or before[-1].kind != "id":
+                return None
+            name = before[-1].text
+            if len(before) == 1 and name == class_name:
+                return "__init__"
+            return name
+    return None
+
+
 def _function_param_names(header: str) -> set[str]:
     """Extract parameter names from a generated ``def name(params):`` header."""
     open_index = header.find("(")
@@ -2460,13 +3174,35 @@ class _RawFunctionAssignmentVisitor(ast.NodeVisitor):
     def __init__(self) -> None:
         self.assigned: set[str] = set()
         self.declared_global: set[str] = set()
+        self.loop_targets: set[str] = set()
 
     def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, ast.Store):
+        if isinstance(node.ctx, ast.Store) and node.id not in self.loop_targets:
             self.assigned.add(node.id)
 
     def visit_Global(self, node: ast.Global) -> None:
         self.declared_global.update(node.names)
+
+    def _visit_for(self, node: ast.For | ast.AsyncFor) -> None:
+        # Loop targets are local to the generated function unless explicitly
+        # initialized/assigned as globals elsewhere; don't globalize them here.
+        targets = {child.id for child in ast.walk(node.target) if isinstance(child, ast.Name)}
+        added = targets - self.loop_targets
+        self.loop_targets.update(targets)
+        try:
+            self.visit(node.iter)
+            for statement in node.body:
+                self.visit(statement)
+            for statement in node.orelse:
+                self.visit(statement)
+        finally:
+            self.loop_targets.difference_update(added)
+
+    def visit_For(self, node: ast.For) -> None:
+        self._visit_for(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self._visit_for(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         return

@@ -249,12 +249,12 @@ def test_argv_zero_uses_source_filename() -> None:
 
 @pytest.mark.parametrize(
     ("keyword", "fragment"),
-    [("struct", "struct"), ("switch", "switch"), ("template", "template")],
+    [("typedef", "typedef"), ("switch", "switch"), ("template", "template")],
 )
 def test_unsupported_cpp_constructs_report_e1003(keyword: str, fragment: str) -> None:
     body = (
-        "struct Node { int x; };\nint main() { return 0; }"
-        if keyword == "struct"
+        "typedef long long ll;\nint main() { return 0; }"
+        if keyword == "typedef"
         else "int main() { switch (1) { case 1: break; } return 0; }"
         if keyword == "switch"
         else "template <typename T> T id(T x) { return x; } int main() { return 0; }"

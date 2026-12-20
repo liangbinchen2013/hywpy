@@ -213,8 +213,8 @@ def test_transpile_while_and_for_loops() -> None:
         "}\n"
     )
 
-    assert "for i in range(0, 5):" in generated.source
-    assert "for k in range(1, (3) + (1)):" in generated.source
+    assert "for i in __import__('builtins').range(0, 5):" in generated.source
+    assert "for k in __import__('builtins').range(1, (3) + (1)):" in generated.source
     assert "while j > 0:" in generated.source
     # 0 + 1 + 3 + 4 = 8; while adds 3 + 2 + 1 = 6; k loop adds 1 + 2 + 3 = 6
     assert _execute(generated) == "20\n"
@@ -310,7 +310,7 @@ def test_transpile_main_argc_and_argv() -> None:
     )
 
     assert "import sys as _hywpy_sys" in generated.source
-    assert "argc = len(_hywpy_sys.argv)" in generated.source
+    assert "argc = __import__('builtins').len(_hywpy_sys.argv)" in generated.source
     assert "argv = _hywpy_sys.argv" in generated.source
     assert _execute(generated, argv=("alpha", "beta")) == "3\nalpha\n"
 
@@ -410,7 +410,7 @@ def test_transpile_range_for_with_reverse_range() -> None:
         "}\n"
     )
 
-    assert "for i in range(4, (2) + (-1), -1):" in generated.source
+    assert "for i in __import__('builtins').range(4, (2) + (-1), -1):" in generated.source
     assert _execute(generated) == "432\n"
 
 
@@ -427,7 +427,7 @@ def test_transpile_step_two_for_loop_uses_range() -> None:
         "}\n"
     )
 
-    assert "for i in range(1, 9, 2):" in generated.source
+    assert "for i in __import__('builtins').range(1, 9, 2):" in generated.source
     assert _execute(generated) == "16\n"
 
 
@@ -742,7 +742,7 @@ def test_transpile_python_colon_for_loop_with_cpp_builtins() -> None:
         "}\n"
     )
 
-    assert "for i in range" in generated.source
+    assert "for i in __import__('builtins').range" in generated.source
     assert "    sum += i" in generated.source
     assert _execute(generated, stdin="6\n") == "15\n"
 
