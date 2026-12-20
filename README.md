@@ -53,7 +53,7 @@ demo/
 
 ## 混合源码 `.hywpy`
 
-`.hywpy` 的默认宿主是 Python（可用 `--host cpp` 或 `.hyproj` 的 `host = "cpp"` 切换为 C++ 宿主）。
+`.hywpy` 是混合模式（`mode = "mixed"`）：未通过 `--host` 或 `.hyproj` 显式固定宿主时，hywpy 会根据文件内容自动判断宿主——含 `python '''...'''` 块、`#include`/`#define` 等预处理行、`int main(...)`、`using namespace std;`、`std::...`、`cout <<` / `cin >>` 等 C++ 宿主特征的文件自动按 **C++ 宿主**转译运行（`hywpy run main.hywpy` 直接可用）；否则按 **Python 宿主**运行（`cpp '''...'''` 块走 pybind11 扩展）。显式 `--host cpp` / `--host python`、`.hyproj` 的 `mode` 或 `host` 始终优先，不做自动切换。
 
 ### Python 宿主调用 C++
 
@@ -129,10 +129,10 @@ print(name())    # hywpy
 
 ### C++ 宿主：C++ → Python 转译
 
-用 `--host cpp`（或 `.hyproj` 中 `host = "cpp"`）将 `.hywpy` 按 C++ 宿主处理；含内联 Python `def` 或 `python '''...'''` 块的 `.cpp` 也会自动识别为 C++ 宿主混合模式。C++ 宿主**不调用 g++ 或 `pybind11::embed`**，而是在编译期把 C++ 风格代码转译为 Python 源码，再交给 Python 解释器运行：`check` 做转译与 Python 语法检查，`build` 写出 `main.py` / `main.py.map`，`run` 执行生成的 Python。因此 C++ 宿主模式不需要 g++，也不需要 Python 头文件。
+用 `--host cpp`（或 `.hyproj` 中 `host = "cpp"`）将 `.hywpy` 按 C++ 宿主处理；未显式固定宿主时，包含 C++ 宿主特征的 `.hywpy` 以及含内联 Python `def` 或 `python '''...'''` 块的 `.cpp` 也会自动识别为 C++ 宿主混合模式（Python 宿主文件里的 `cpp '''...'''` 块、注释和字符串不会误触发）。C++ 宿主**不调用 g++ 或 `pybind11::embed`**，而是在编译期把 C++ 风格代码转译为 Python 源码，再交给 Python 解释器运行：`check` 做转译与 Python 语法检查，`build` 写出 `main.py` / `main.py.map`，`run` 执行生成的 Python。因此 C++ 宿主模式不需要 g++，也不需要 Python 头文件。
 
 ```cpp
-// counter.hywpy  →  hywpy run --host cpp counter.hywpy
+// counter.hywpy  →  hywpy run counter.hywpy（自动识别 C++ 宿主）
 #include <iostream>
 
 int main() {
@@ -202,8 +202,9 @@ hywpy run [--host cpp|python|mixed] <file> [args...]
 
 补充：
 
-- `--host` 优先级：命令行 `--host` > `.hyproj` 的 `mode` / `host` > 文件扩展名（`.cpp` → cpp，`.py` → python，`.hywpy` → 混合模式，默认宿主 python）。
-- C++ 宿主写法：`hywpy run --host cpp app.hywpy`，或在 `.hyproj` 中设置 `mode = "mixed"`、`host = "cpp"` 后直接 `hywpy run app.hywpy`。含内联 Python `def` 或 `python '''...'''` 块的 `.cpp` 会自动识别为 C++ 宿主混合模式，无需 `--host`。
+- `--host` 优先级：命令行 `--host cpp|python`（强制）> `.hyproj` 的 `mode` / 显式 `host` > 文件扩展名（`.cpp` → cpp，`.py` → python，`.hywpy` → 混合模式，默认宿主 python）。
+- 内容自动识别：当 `.hywpy` 没有显式 `--host cpp|python`，且 `.hyproj` 未设置 `mode = "cpp"|"python"`、未显式写 `host`（或没有 `.hyproj`）时，若内容呈现 C++ 宿主特征（`python '''...'''` 块、`#include`/`#define`/`#incldue` 等预处理行、`int main(...)`、`using namespace std;`、`std::...`、`cout <<` / `cin >>` 等组合），自动按 C++ 宿主转译为 Python 运行；普通 Python 脚本（包括含 `def` 或仅以 `#` 注释提及 C++ 的文件）仍按 Python 宿主处理。显式 `--host python` 或 `.hyproj` 的 `host = "python"` 会关闭自动识别。
+- C++ 宿主写法：通常直接 `hywpy run main.hywpy` 即可；也可用 `hywpy run --host cpp app.hywpy`，或在 `.hyproj` 中设置 `mode = "mixed"`、`host = "cpp"`。含内联 Python `def` 或 `python '''...'''` 块的 `.cpp` 同样会自动识别为 C++ 宿主混合模式。
 - Python 宿主与 C++ 宿主的 `build` 产物均可进入输出目录直接运行 `python main.py`（Python 宿主的扩展需与 `main.py` 同目录）；纯 C++ 直接运行生成的可执行文件。
 - 冻结版 `hywpy.exe` 内部使用隐藏的 `_python` 子命令运行生成的 Python 入口，复用打包进去的解释器与已加载的 `_hywpy_ext` 扩展。
 
@@ -400,7 +401,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 ```
 
 - 测试包括前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量/自增自减/控制流/函数/输入输出/错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器回归、冻结运行时引导（标准库/Tcl 懒解压、预加载包重定向）、内置 g++ 工具链解压缓存、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
-- 当前共 378 个测试，整体行覆盖率约 91%（目标 ≥ 80%）。
+- 当前共 383 个测试，整体行覆盖率约 91%（目标 ≥ 80%）。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 会把它精简打包；也可用 `-Gpp <路径>` 指定）。
 
 ## Git 提交约定
