@@ -49,6 +49,13 @@ _CPP_MAIN_RE = re.compile(r"\b[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s+main\s*\("
 _CPP_USING_NAMESPACE_RE = re.compile(r"\busing\s+namespace\s+[A-Za-z_]\w*")
 _CPP_STD_RE = re.compile(r"\bstd\s*::")
 _CPP_STREAM_RE = re.compile(r"\b(?:cout|cin)\s*(?:<<|>>)")
+_BRACED_DEF_RE = re.compile(r"(?m)^[ \t]*def[ \t]+[A-Za-z_]\w*[ \t]*\([^\n)]*\)[ \t]*\{")
+_PY_LIST_ASSIGN_RE = re.compile(r"(?m)^[ \t]*[A-Za-z_]\w*(?:\[[^\]]*\])?[ \t]*=[ \t]*\[")
+_PY_COLON_BLOCK_RE = re.compile(
+    r"(?m)^[ \t]*(?:if|elif|else|for|while|with|try|except|finally)[^\n]*:\s*(?:#.*)?$"
+)
+_PY_LITERAL_RE = re.compile(r"\b(?:True|False|None)\b")
+_CPP_INCLUDE_RE = re.compile(r"(?m)^[ \t]*#[ \t]*(?:include|import|inc\w*)\b")
 
 
 @dataclass(frozen=True)
@@ -166,7 +173,15 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"检查通过: {source}（C++ 已转译为 {line_count} 行 Python）")
         return 0
     if kind == "pure-cpp":
-        check_native_cpp(source, config=config)
+        try:
+            check_native_cpp(source, config=config)
+        except HywpyError as native_error:
+            if args.host == "cpp":
+                try:
+                    check_cpp_transpiled(source)
+                except HywpyError as transpiler_error:
+                    raise transpiler_error from native_error
+            raise
         print(f"检查通过: {source}（C++ 源文件）")
         return 0
     result = check_module(source)
@@ -382,10 +397,78 @@ def _looks_like_cpp_host(source: Path) -> bool:
     return score >= 2
 
 
+def _looks_like_python_dialect(source: Path) -> bool:
+    """Return whether a C++-host source uses the Python-style transpiler dialect.
+
+    Standard C++ (including OI code with pointers, STL, classes and templates)
+    is compiled natively by g++. Sources using inline/braced Python ``def``,
+    explicit ``python`` blocks, Python lists/methods, or semicolonless Python
+    style statements are transpiled to Python instead.
+    """
+    try:
+        text = source.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if _PYTHON_BLOCK_RE.search(text) is not None:
+        return True
+    if has_inline_python_defs(text):
+        return True
+    if _BRACED_DEF_RE.search(text) is not None:
+        return True
+    masked = _mask_noncode(text)
+    if (_CPP_STD_RE.search(masked) is not None or _CPP_STREAM_RE.search(masked) is not None) and (
+        _CPP_INCLUDE_RE.search(text) is None
+    ):
+        return True
+    if _PY_LIST_ASSIGN_RE.search(masked) is not None:
+        return True
+    if _PY_COLON_BLOCK_RE.search(masked) is not None:
+        return True
+    if _PY_LITERAL_RE.search(masked) is not None:
+        return True
+
+    lines = masked.splitlines()
+    significant = [line.strip() for line in lines if line.strip()]
+    terminators = (";", "{", "}", ":")
+    trailing_ops = ("(", "[", ",", "=", "+", "-", "*", "/", "%", "<", ">", "&", "|", "?", ":", ".")
+    leading_ops = (
+        "<<",
+        ">>",
+        "{",
+        "}",
+        ")",
+        "]",
+        ",",
+        ".",
+        "->",
+        "?",
+        ":",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "=",
+        "<",
+        ">",
+        "&",
+        "|",
+        "&&",
+        "||",
+    )
+    for index, current in enumerate(significant):
+        if current.endswith(terminators) or current.endswith(trailing_ops):
+            continue
+        if index + 1 < len(significant) and significant[index + 1].startswith(leading_ops):
+            continue
+        return True
+    return False
+
+
 def _classify(host: Host, source: Path) -> str:
     suffix = source.suffix.lower()
     if host == "cpp":
-        if suffix == ".hywpy" or _looks_like_hybrid_cpp(source):
+        if _looks_like_python_dialect(source):
             return "hybrid-cpp"
         return "pure-cpp"
     if suffix == ".py":

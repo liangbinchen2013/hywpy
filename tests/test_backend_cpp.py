@@ -552,3 +552,16 @@ def test_gpp_checks_generated_pybind_source(tmp_path: Path) -> None:
         check_cpp_source("int broken() { return missing_name; }\n", base_dir=tmp_path)
     assert excinfo.value.code == "E5001"
     assert "missing_name" in excinfo.value.message
+
+
+def test_native_commands_force_cpp_language_for_hywpy_inputs(tmp_path: Path) -> None:
+    source = tmp_path / "main.hywpy"
+    output = tmp_path / "main.exe"
+
+    build = build_native_command(source, output, compiler="g++")
+    check = syntax_check_command(source, compiler="g++")
+
+    source_index = build.index(str(source))
+    assert build[source_index - 2 : source_index] == ["-x", "c++"]
+    assert build[source_index + 1 :] == ["-o", str(output)]
+    assert check[-4:] == ["-x", "c++", "-fsyntax-only", str(source)]

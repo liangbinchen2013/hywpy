@@ -195,7 +195,7 @@ def build_native_command(
     command.extend(_pure_include_flags(cpp_config, base=base))
     if platform_name == "win32":
         command.append("-static")
-    command.extend([str(source_path), "-o", str(output_path)])
+    command.extend(["-x", "c++", str(source_path), "-o", str(output_path)])
     return command
 
 
@@ -212,7 +212,7 @@ def syntax_check_command(
     command: list[str] = [compiler, f"-std={cpp_config.standard}"]
     command.extend(cpp_config.flags)
     command.extend(_pure_include_flags(cpp_config, base=base))
-    command.extend(["-fsyntax-only", str(source_path)])
+    command.extend(["-x", "c++", "-fsyntax-only", str(source_path)])
     return command
 
 

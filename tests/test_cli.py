@@ -823,3 +823,114 @@ def test_compile_cpp_host_with_braced_python_def(tmp_path, capsys):
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout == "42\n"
+
+
+NATIVE_OI_SOURCE = """\
+#include <bits/stdc++.h>
+using namespace std;
+
+struct Node {
+    int value;
+};
+
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+    vector<int> a = {4, 1, 3, 2, 5};
+    sort(a.begin(), a.end());
+    a.insert(a.begin(), 0);
+    int *p = new int(a.back() - a[1]);
+    *p += 1;
+    priority_queue<int> pq;
+    for (int x : a) {
+        if (x > 0) pq.push(x * 2);
+    }
+    Node node{a[1]};
+    map<string, vector<int>> mp;
+    mp["sorted"] = a;
+    auto it = lower_bound(a.begin(), a.end(), 4);
+    int found = (it != a.end() ? *it : -1);
+    cout << *p << ' ' << pq.top() << ' ' << node.value << ' '
+         << mp["sorted"].size() << ' ' << found << '\\n';
+    int sum = 0;
+    while (!pq.empty()) {
+        sum += pq.top();
+        pq.pop();
+    }
+    cout << sum << '\\n';
+    delete p;
+    return 0;
+}
+"""
+
+
+@requires_gpp
+def test_native_oi_hywpy_supports_stl_pointers_and_structs(tmp_path):
+    source = tmp_path / "oi.hywpy"
+    source.write_text(NATIVE_OI_SOURCE, encoding="utf-8")
+
+    checked = _run_cli(tmp_path, "check", str(source))
+    assert checked.returncode == 0, checked.stderr
+    assert "C++ 源文件" in checked.stdout
+
+    explicit = _run_cli(tmp_path, "check", "--host", "cpp", str(source))
+    assert explicit.returncode == 0, explicit.stderr
+    assert "C++ 源文件" in explicit.stdout
+
+    ran = _run_cli(tmp_path, "run", str(source))
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.splitlines() == ["5 10 1 6 4", "30"]
+    assert not (tmp_path / ".hywpycache").exists()
+
+    out = tmp_path / "compiled"
+    compiled = _run_cli(tmp_path, "compile", str(source), "-o", str(out))
+    assert compiled.returncode == 0, compiled.stderr
+    executable = out / f"oi{executable_suffix()}"
+    assert executable.is_file()
+    assert sorted(path.name for path in out.iterdir()) == [executable.name]
+
+    standalone = tmp_path / "standalone"
+    standalone.mkdir()
+    copied = standalone / executable.name
+    shutil.copy2(executable, copied)
+    env = {**os.environ, "PATH": r"C:\Windows\System32;C:\Windows"}
+    completed = subprocess.run(
+        [str(copied)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=standalone,
+        env=env,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines() == ["5 10 1 6 4", "30"]
+
+    built = _run_cli(tmp_path, "build", str(source), "-o", str(tmp_path / "built"))
+    assert built.returncode == 0, built.stderr
+    assert (tmp_path / "built" / f"oi{executable_suffix()}").is_file()
+
+
+@requires_gpp
+def test_native_oi_cpp_stl_with_pop_insert_stays_native(tmp_path):
+    source = tmp_path / "oi.cpp"
+    source.write_text(NATIVE_OI_SOURCE, encoding="utf-8")
+
+    result = _run_cli(tmp_path, "run", str(source))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["5 10 1 6 4", "30"]
+
+
+@requires_gpp
+def test_native_cpp_compile_failure_reports_e5001(tmp_path):
+    source = tmp_path / "broken.cpp"
+    source.write_text(
+        "#include <iostream>\nint main() { int *p = nullptr; return *p + missing; }\n",
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, "check", str(source))
+    assert result.returncode == 1
+    assert "error[E5001]" in result.stderr
+    assert "missing" in result.stderr
