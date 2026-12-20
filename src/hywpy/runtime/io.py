@@ -18,6 +18,10 @@ def _to_str(item: Any) -> str:
     """Format a value the way C++ ``ostream`` would by default."""
     if isinstance(item, bool):
         return "1" if item else "0"
+    if isinstance(item, _CppChar):
+        return str(item)
+    if isinstance(item, _CppString):
+        return str(item)
     if isinstance(item, float):
         if math.isnan(item):
             return "nan"
@@ -48,7 +52,9 @@ def _hywpy_mod(left: Any, right: Any) -> Any:
     return math.fmod(left, right)
 
 
-def _hywpy_substr(text: str, start: int, length: int | None = None) -> str:
+def _hywpy_substr(text: Any, start: int, length: int | None = None) -> Any:
+    if isinstance(text, _CppString):
+        return text.substr(start, length)
     if start < 0:
         start = max(len(text) + start, 0)
     if length is None:
@@ -58,6 +64,330 @@ def _hywpy_substr(text: str, start: int, length: int | None = None) -> str:
 
 def _hywpy_empty(value: Any) -> bool:
     return len(value) == 0
+
+
+class _CppChar:
+    """Numeric character wrapper with C++ char arithmetic and casts."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: Any = 0) -> None:
+        if isinstance(value, _CppChar):
+            value = value._value
+        elif isinstance(value, str):
+            value = ord(value[0]) if value else 0
+        self._value = int(value) & 0xFF
+
+    @staticmethod
+    def _as_int(other: Any) -> int | None:
+        if isinstance(other, _CppChar):
+            return other._value
+        if isinstance(other, str):
+            return ord(other[0]) if other else None
+        if isinstance(other, int) and not isinstance(other, bool):
+            return other
+        return None
+
+    def __str__(self) -> str:
+        return chr(self._value)
+
+    def __repr__(self) -> str:
+        return repr(str(self))
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self), spec)
+
+    def __int__(self) -> int:
+        return self._value
+
+    def __index__(self) -> int:
+        return self._value
+
+    def __bool__(self) -> bool:
+        return self._value != 0
+
+    def __hash__(self) -> int:
+        return hash(self._value)
+
+    def __eq__(self, other: object) -> bool:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return self._value == value
+
+    def __lt__(self, other: Any) -> bool:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return self._value < value
+
+    def __le__(self, other: Any) -> bool:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return self._value <= value
+
+    def __gt__(self, other: Any) -> bool:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return self._value > value
+
+    def __ge__(self, other: Any) -> bool:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return self._value >= value
+
+    def __add__(self, other: Any) -> Any:
+        if isinstance(other, str):
+            return str(self) + other
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return _CppChar(self._value + value)
+
+    def __radd__(self, other: Any) -> Any:
+        if isinstance(other, str):
+            return other + str(self)
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return _CppChar(value + self._value)
+
+    def __sub__(self, other: Any) -> Any:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        if isinstance(other, (str, _CppChar)):
+            return self._value - value
+        return _CppChar(self._value - value)
+
+    def __rsub__(self, other: Any) -> Any:
+        if isinstance(other, str):
+            return ord(other[0]) - self._value if other else 0
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return value - self._value
+
+    def __iadd__(self, other: Any) -> Any:
+        result = self.__add__(other)
+        if isinstance(result, _CppChar):
+            self._value = result._value
+            return self
+        return result
+
+    def __isub__(self, other: Any) -> Any:
+        result = self.__sub__(other)
+        if isinstance(result, _CppChar):
+            self._value = result._value
+            return self
+        return result
+
+
+def _hywpy_char(value: Any = 0) -> _CppChar:
+    return _CppChar(value)
+
+
+class _CppString:
+    """Mutable ``std::string`` compatibility wrapper."""
+
+    npos = -1
+
+    @staticmethod
+    def _normalize_char(value: Any) -> str:
+        if isinstance(value, _CppChar):
+            return str(value)
+        if isinstance(value, int):
+            return chr(value & 0xFF)
+        if isinstance(value, str):
+            return value[:1] if value else ""
+        return str(value)[:1]
+
+    def __init__(self, value: Any = "", count: Any = None) -> None:
+        if count is not None:
+            text = str(value)
+            self._chars = [self._normalize_char(text)] * max(int(count), 0)
+            return
+        if isinstance(value, _CppString):
+            self._chars = list(value._chars)
+        elif isinstance(value, str):
+            self._chars = list(value)
+        elif isinstance(value, _CppChar):
+            self._chars = [str(value)]
+        elif isinstance(value, (list, tuple)):
+            self._chars = [self._normalize_char(item) for item in value]
+        else:
+            self._chars = list(str(value))
+
+    def __str__(self) -> str:
+        return "".join(self._chars)
+
+    def __repr__(self) -> str:
+        return repr(str(self))
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self), spec)
+
+    def __len__(self) -> int:
+        return len(self._chars)
+
+    def __bool__(self) -> bool:
+        return bool(self._chars)
+
+    def __iter__(self):
+        return iter(str(self))
+
+    def __contains__(self, item: object) -> bool:
+        text = self._coerce(item)
+        if text is None:
+            return False
+        return text in str(self)
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, slice):
+            return _CppString(self._chars[key])
+        return _CppChar(self._chars[int(key)])
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        if isinstance(key, slice):
+            replacement = list(_CppString(value))
+            self._chars[key] = replacement
+            return
+        self._chars[int(key)] = self._normalize_char(value)
+
+    def __delitem__(self, key: Any) -> None:
+        del self._chars[key]
+
+    @staticmethod
+    def _coerce(other: Any) -> str | None:
+        if isinstance(other, (_CppString, _CppChar, str)):
+            return str(other)
+        return None
+
+    def __add__(self, other: Any) -> Any:
+        if isinstance(other, _CppString):
+            return _CppString(self._chars + other._chars)
+        if isinstance(other, _CppChar):
+            return _CppString(self._chars + [str(other)])
+        if isinstance(other, str):
+            return _CppString(self._chars + list(other))
+        return NotImplemented
+
+    def __radd__(self, other: Any) -> Any:
+        if isinstance(other, _CppChar):
+            return _CppString([str(other), *self._chars])
+        if isinstance(other, str):
+            return _CppString(list(other) + self._chars)
+        return NotImplemented
+
+    def __iadd__(self, other: Any) -> _CppString:
+        if isinstance(other, _CppString):
+            self._chars.extend(other._chars)
+        elif isinstance(other, _CppChar):
+            self._chars.append(str(other))
+        elif isinstance(other, str):
+            self._chars.extend(other)
+        else:
+            return NotImplemented
+        return self
+
+    def __mul__(self, other: Any) -> _CppString:
+        return _CppString(str(self) * int(other))
+
+    def __rmul__(self, other: Any) -> _CppString:
+        return _CppString(str(self) * int(other))
+
+    def __eq__(self, other: object) -> bool:
+        text = self._coerce(other)
+        if text is None:
+            return NotImplemented
+        return str(self) == text
+
+    def __ne__(self, other: object) -> bool:
+        result = self.__eq__(other)
+        if result is NotImplemented:
+            return NotImplemented
+        return not result
+
+    def __lt__(self, other: Any) -> bool:
+        text = self._coerce(other)
+        if text is None:
+            return NotImplemented
+        return str(self) < text
+
+    def __le__(self, other: Any) -> bool:
+        text = self._coerce(other)
+        if text is None:
+            return NotImplemented
+        return str(self) <= text
+
+    def __gt__(self, other: Any) -> bool:
+        text = self._coerce(other)
+        if text is None:
+            return NotImplemented
+        return str(self) > text
+
+    def __ge__(self, other: Any) -> bool:
+        text = self._coerce(other)
+        if text is None:
+            return NotImplemented
+        return str(self) >= text
+
+    def __hash__(self) -> int:
+        return hash(str(self))
+
+    def find(self, sub: Any, start: int = 0) -> int:
+        return str(self).find(str(sub), int(start))
+
+    def substr(self, start: int, length: int | None = None) -> _CppString:
+        if start < 0:
+            start = max(len(self) + start, 0)
+        if length is None:
+            return _CppString(self._chars[start:])
+        return _CppString(self._chars[start : start + max(int(length), 0)])
+
+    def empty(self) -> bool:
+        return not self._chars
+
+    def size(self) -> int:
+        return len(self._chars)
+
+    def length(self) -> int:
+        return len(self._chars)
+
+    def push_back(self, value: Any) -> None:
+        self._chars.append(self._normalize_char(value))
+
+    def pop_back(self) -> None:
+        self._chars.pop()
+
+
+def _hywpy_string(value: Any = "", count: Any = None) -> _CppString:
+    if count is not None:
+        return _CppString(value, count)
+    if isinstance(value, _CppString):
+        return _CppString(value)
+    return _CppString(value)
+
+
+def _hywpy_inc_value(value: Any, delta: int) -> Any:
+    if isinstance(value, _CppChar):
+        return _CppChar(value._value + delta)
+    return value + delta
+
+
+def _hywpy_post_inc(container: Any, key: Any, delta: int = 1) -> Any:
+    old = container[key]
+    container[key] = _hywpy_inc_value(old, delta)
+    return old
+
+
+def _hywpy_pre_inc(container: Any, key: Any, delta: int = 1) -> Any:
+    new = _hywpy_inc_value(container[key], delta)
+    container[key] = new
+    return new
 
 
 class _CppVector(list):

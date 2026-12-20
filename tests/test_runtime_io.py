@@ -10,12 +10,18 @@ import pytest
 from hywpy.runtime.io import (
     _Cin,
     _Cout,
+    _CppChar,
+    _CppString,
+    _hywpy_char,
     _hywpy_div,
     _hywpy_empty,
     _hywpy_map,
     _hywpy_mod,
+    _hywpy_post_inc,
+    _hywpy_pre_inc,
     _hywpy_printf,
     _hywpy_set,
+    _hywpy_string,
     _hywpy_substr,
     _hywpy_vec,
     cin,
@@ -172,3 +178,66 @@ def test_printf_helper_formats_common_specifiers(capsys: pytest.CaptureFixture[s
     written = _hywpy_printf("%d %d", 1)
     assert capsys.readouterr().out == "1 %d"
     assert written == 4
+
+
+def test_cpp_char_arithmetic_increment_and_casts() -> None:
+    first = _hywpy_char("B")
+    second = _hywpy_char("A")
+    assert first - second == 1
+    assert int(_hywpy_char("A")) == 65
+    assert str(_hywpy_char("A") + 2) == "C"
+    assert str(_hywpy_char(66)) == "B"
+    assert _hywpy_char("A") == "A"
+    assert _hywpy_char("A") < _hywpy_char("B")
+    value = _hywpy_char("A")
+    assert str(value + 1) == "B"
+    assert str((value := value + 1) - 1) == "A"
+
+    container = ["A"]
+    container[0] = _hywpy_char(container[0])
+    old = _hywpy_post_inc(container, 0)
+    assert str(old) == "A"
+    assert str(container[0]) == "B"
+    new = _hywpy_pre_inc(container, 0)
+    assert str(new) == "C"
+    assert _hywpy_post_inc(container, 0, -1) == _CppChar("C")
+    assert str(container[0]) == "B"
+
+
+def test_cpp_string_mutation_find_npos_and_methods() -> None:
+    text = _hywpy_string("abc")
+    assert isinstance(text, _CppString)
+    assert text[1] == "b"
+    text[1] = "Z"
+    assert str(text) == "aZc"
+    assert text.substr(1) == "Zc"
+    assert text.substr(0, 2) == "aZ"
+    assert not text.empty()
+    assert text.size() == 3
+    assert text.find("Z") == 1
+    assert text.find("z") == _CppString.npos == -1
+    text += "!"
+    assert str(text) == "aZc!"
+    assert str(text + " end") == "aZc! end"
+    assert str("pre " + text) == "pre aZc!"
+    assert str(text * 2) == "aZc!aZc!"
+    assert text < "b"
+    assert "Zc" in text
+    assert str(_hywpy_string("x", 3)) == "xxx"
+    assert str(_hywpy_substr(text, 1, 2)) == "Zc"
+    assert str(_hywpy_string(text)) == "aZc!"
+    copy = _hywpy_string(text)
+    copy[0] = "X"
+    assert str(text) == "aZc!"
+    assert str(copy) == "XZc!"
+
+
+def test_post_and_pre_increment_helpers_support_lists_and_dicts() -> None:
+    values = [1, 2]
+    assert _hywpy_post_inc(values, 0) == 1
+    assert values[0] == 2
+    assert _hywpy_pre_inc(values, 1) == 3
+    assert values[1] == 3
+    mapping = {"a": 5}
+    assert _hywpy_post_inc(mapping, "a", -1) == 5
+    assert mapping["a"] == 4
