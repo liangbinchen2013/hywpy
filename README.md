@@ -129,7 +129,7 @@ print(name())    # hywpy
 
 ### C++ 宿主：C++ → Python 转译
 
-用 `--host cpp`（或 `.hyproj` 中 `host = "cpp"`）将 `.hywpy` 按 C++ 宿主处理；未显式固定宿主时，包含 C++ 宿主特征的 `.hywpy` 以及含内联 Python `def` 或 `python '''...'''` 块的 `.cpp` 也会自动识别为 C++ 宿主混合模式（Python 宿主文件里的 `cpp '''...'''` 块、注释和字符串不会误触发）。C++ 宿主**不调用 g++ 或 `pybind11::embed`**，而是在编译期把 C++ 风格代码转译为 Python 源码，再交给 Python 解释器运行：`check` 做转译与 Python 语法检查，`build` 写出 `main.py` / `main.py.map`，`run` 执行生成的 Python。因此 C++ 宿主模式不需要 g++，也不需要 Python 头文件。
+用 `--host cpp`（或 `.hyproj` 中 `host = "cpp"`）将 `.hywpy` 按 C++ 宿主处理；未显式固定宿主时，包含 C++ 宿主特征的 `.hywpy` 以及含内联 Python `def` 或 `python '''...'''` 块的 `.cpp` 也会自动识别为 C++ 宿主混合模式（Python 宿主文件里的 `cpp '''...'''` 块、注释和字符串不会误触发）。C++ 宿主在编译期把 C++ 风格代码转译为 Python 源码：`check` 做转译与 Python 语法检查，`build` 写出 `main.py` / `main.py.map`，`run` 直接交给 Python 解释器运行生成的 Python（不调用 g++），而新增的 `compile` 命令则把同一份转译后的 Python 嵌入 C++ 可执行文件（`g++` + `pybind11::embed`），生成可直接运行的 `.exe`。
 
 ```cpp
 // counter.hywpy  →  hywpy run counter.hywpy（自动识别 C++ 宿主）
@@ -163,15 +163,16 @@ print(add(3, 5))
 
 #### 支持转译的写法
 
-- **Python 代码**：内联 `def 名称(...):`（按缩进识别函数体，支持单行套件）与显式 `python '''...'''` / `python """..."""` 块；它们与转译出的 C++ 语句按源码行号顺序输出为 Python 代码，按 Python 语义依次执行。内联 `def` 行尾可以带 C++ `//` 注释，`def` 内的 Python 语法错误通过 `E1002` 映射回原始行号。
+- **Python 代码**：内联 `def 名称(...):`（按缩进识别函数体，支持单行套件）、C++ 大括号风格的 `def 名称(...) { ... }`（函数体按 C++ 转译规则展开为 Python 缩进代码），以及显式 `python '''...'''` / `python """..."""` 块；它们与转译出的 C++ 语句按源码行号顺序输出为 Python 代码，按 Python 语义依次执行。内联 `def` 行尾可以带 C++ `//` 注释，`def` 内的 Python 语法错误通过 `E1002` 映射回原始行号。
+- **Python 表达式与 floor 除法**：支持直接写 Python 字面量与表达式（如 `arr = []`、`tree = [0] * (4 * n)`、`arr.append(x)`）；表达式中的 `//`（如 `mid = (l + r) // 2`）会识别为 Python floor 除法，而独立行、语句末尾或控制语句头部的 `//` 仍作为 C++ 注释忽略。
 - **变量与赋值**：`a = 0` 定义 Python 变量 `a`；C++ 声明 `int a = 0;`、`double rate = 2.5;`、`bool ok = true;`、`std::string s = "hi";`、`std::vector<int> v = {1, 2, 3};` 会去掉类型、保留初值；无初值声明按类型给出 Python 默认值（`int`/`long`/`size_t` 等 → `0`，`float`/`double` → `0.0`，`bool` → `False`，`std::string` → `""`，`std::vector`/`deque` → `[]`，`std::map`/`set` → `{}`）。语句结尾的分号可写可不写（C++ 风格与按行 Python 风格都能解析）。
 - **自增自减与复合赋值**：`a++`、`++a`、`a--`、`--a` 作为语句转成 `a += 1` / `a -= 1`；作为表达式（如 `std::cout << a++`）用 Python 海象运算符保持“先取值后自增”的语义；`+=`、`-=`、`*=`、`/=`、`%=` 等复合赋值保留。
 - **输出**：`std::cout << x << " " << y << std::endl;`（或 `using namespace std;` 后的 `cout`）转成 `print(...)`：多个 `<<` 项之间用 `sep=""` 连接，遇到 `std::endl` 换行；无 `endl` 的语句使用 `end=""` 保持 C++ 不换行行为。`std::endl` 出现在链中间时会拆成多条 `print`；`std::flush` / `std::ends` 被忽略。
 - **输入**：`std::cin >> a >> b;`（或 `cin`）转成从 `hywpy.runtime.cin` 读取：按变量声明的类型选择 `read_int()` / `read_float()` / `read_bool()`，字符串或其他情况用 `read_token()`。
 - **控制流**：支持 `if (...) { ... } else if (...) { ... } else { ... }`、`while (...) { ... }`、C 风格 `for (int i = 0; i < n; i++) { ... }` 与范围 `for (auto x : values) { ... }`、`break` / `continue`；单一语句体（不写大括号）也支持。`for` 头部为简单 `<` / `<=` / `>` / `>=` / `!=` 与 `i++` / `i--` / `i += k` 时生成 Python `range(...)`，否则退化为 `while` + 原始初始化/步进语句。`do...while` 暂不支持（报 `E1003`）。
-- **函数**：`main(...)` 展开为 Python 顶层代码；`main(int argc, char** argv)` 会自动注入 `argc = len(sys.argv)` 与 `argv = sys.argv`。其他 `返回类型 名称(参数) { ... }` 转成 Python `def 名称(参数):`（忽略 C++ 类型、保留默认参数值），`return` 与 `void` 函数均可使用。
+- **函数**：`main(...)` 展开为 Python 顶层代码；`main(int argc, char** argv)` 会自动注入 `argc = len(sys.argv)` 与 `argv = sys.argv`。其他 `返回类型 名称(参数) { ... }` 以及 `def 名称(参数) { ... }` 都转成 Python `def 名称(参数):`（忽略 C++ 类型、保留默认参数值），`return` 与 `void` 函数均可使用。
 - **表达式**：`true` / `false` / `nullptr` / `NULL` → `True` / `False` / `None`；`&&` / `||` / `!` → `and` / `or` / `not`；三元 `cond ? a : b` → `(a if cond else b)`；`std::string(...)` / `std::to_string(...)` → `str(...)`；`v.size()` / `s.length()` → `len(...)`；`std::vector<int>{...}` → Python 列表；`py::call("名称", args...).cast<T>()` → `名称(args...)`（兼容早期 `python '''` 块示例的写法）。
-- **忽略项**：`#include`、`#define` 等预处理行与 `using namespace std;` 被忽略；`//` 与 `/* ... */` 注释被丢弃。
+- **忽略项**：`#include`、`#define` 等预处理行与 `using namespace std;` 被忽略；`//`（非 floor 除法上下文）与 `/* ... */` 注释被丢弃。
 - **`$var` 插值**：显式 `python '''...'''` 块继续支持来自 C++ 宿主顶层字面量声明的 `$变量` 插值（`E2001` / `E2002`），在转译前完成替换；当前内联 `def` 暂不支持 `$var` 插值（需要插值时请放进显式 `python` 块）。
 - **校验与诊断**：转译无法处理的写法（缺少 `main()`、括号不匹配、`do...while`、控制语句缺少括号、孤立 `else` 等）报 `E1003` 并附带原始行列、源码片段与插入符；转译后的 Python 语法错误与 Python 代码块的语法错误报 `E1002` 并映射回原 `.hywpy` / `.cpp` 行号。
 - **限制**：这是面向脚本风格的 C++ 子集转译，不是完整 C++ 编译器；类/结构体、模板、Lambda、指针运算、运算符重载、`switch`、调用原生 C++ 库等不支持。需要原生 C++ 性能或 C++ 库时，请使用 Python 宿主 + `cpp '''...'''` 扩展模式或纯 C++ `.cpp` 模式。
@@ -189,6 +190,7 @@ hywpy info
 hywpy new <name>
 hywpy check <file> [--host cpp|python|mixed]
 hywpy build <file> [-o <dir>] [--host cpp|python|mixed]
+hywpy compile <file> [-o <dir>] [--host cpp|python|mixed]
 hywpy run [--host cpp|python|mixed] <file> [args...]
 ```
 
@@ -197,7 +199,8 @@ hywpy run [--host cpp|python|mixed] <file> [args...]
 | `hywpy new <name>` | 创建项目骨架（`.hyproj`、`main.hywpy`、`include/`） |
 | `hywpy check <file>` | 解析、插值、类型校验与 Python 语法检查（含内联 `def`）；C++ 宿主先转译为 Python 再检查语法；纯 C++ 调用 `g++ -fsyntax-only`；不写任何产物 |
 | `hywpy build <file>` | Python 宿主：生成 `main.py`、`main.py.map`、`_hywpy_ext.cpp` 并编译扩展；C++ 宿主：转译输出 `main.py` 与 `main.py.map`；纯 C++：编译可执行文件。默认输出到 `build/<文件名>/`，`-o` 可覆盖 |
-| `hywpy run <file>` | 构建后立即执行入口（Python 宿主 / C++ 宿主都用 Python 运行 `main.py`，纯 C++ 直接运行可执行文件）；默认产物在 `.hywpycache/build/<文件名>/`，`args...` 原样传给程序 |
+| `hywpy compile <file>` | C++ 宿主：转译后生成嵌入 Python 的 C++ 包装源码并调用 g++ 编译为 `.exe`，同时在输出目录放好便携 Python 运行时（`python313.dll`、`python313.zip`、`DLLs/`、`tcl/`、`python313._pth` 等）；纯 C++：直接编译为 `.exe`。默认输出到 `build/<文件名>/`，`-o` 可覆盖 |
+| `hywpy run <file>` | 构建后立即执行入口（Python 宿主 / C++ 宿主都用 Python 运行 `main.py`，纯 C++ 直接运行可执行文件）；默认产物在 `.hywpycache/build/<文件名>/`，`args...` 原样传给程序。运行结束后自动删除项目根目录的 `.hywpycache/` 缓存目录（若存在旧名 `.hywcache/` 也一并删除） |
 | `hywpy info` | 显示 hywpy / Python / 平台信息 |
 
 补充：
@@ -206,6 +209,7 @@ hywpy run [--host cpp|python|mixed] <file> [args...]
 - 内容自动识别：当 `.hywpy` 没有显式 `--host cpp|python`，且 `.hyproj` 未设置 `mode = "cpp"|"python"`、未显式写 `host`（或没有 `.hyproj`）时，若内容呈现 C++ 宿主特征（`python '''...'''` 块、`#include`/`#define`/`#incldue` 等预处理行、`int main(...)`、`using namespace std;`、`std::...`、`cout <<` / `cin >>` 等组合），自动按 C++ 宿主转译为 Python 运行；普通 Python 脚本（包括含 `def` 或仅以 `#` 注释提及 C++ 的文件）仍按 Python 宿主处理。显式 `--host python` 或 `.hyproj` 的 `host = "python"` 会关闭自动识别。
 - C++ 宿主写法：通常直接 `hywpy run main.hywpy` 即可；也可用 `hywpy run --host cpp app.hywpy`，或在 `.hyproj` 中设置 `mode = "mixed"`、`host = "cpp"`。含内联 Python `def` 或 `python '''...'''` 块的 `.cpp` 同样会自动识别为 C++ 宿主混合模式。
 - Python 宿主与 C++ 宿主的 `build` 产物均可进入输出目录直接运行 `python main.py`（Python 宿主的扩展需与 `main.py` 同目录）；纯 C++ 直接运行生成的可执行文件。
+- `compile` 输出的是便携目录：`main.exe` 须与其同目录的 `python313.dll`、`python313._pth`、`python313.zip`、`DLLs/`、`tcl/` 等一起拷贝/运行；运行时不需要系统安装 Python，可执行文件会通过本目录 `_pth` 找到完整标准库。`compile` 输出目录还保留转译脚本对应的 C++ 源码（如 `main.cpp`）便于检查。
 - 冻结版 `hywpy.exe` 内部使用隐藏的 `_python` 子命令运行生成的 Python 入口，复用打包进去的解释器与已加载的 `_hywpy_ext` 扩展。
 
 ### 独立可执行文件 `hywpy.exe`（v0.2）
@@ -242,7 +246,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 
 ### 缓存
 
-`build` 与 `run` 会按「源文件内容 + 有效 `.hyproj` 配置 + hywpy 版本 + 宿主/模式 + Python 扩展后缀 + 模块名」计算内容哈希，把产物缓存到项目根目录的 `.hywpycache/<hash>/`。命中缓存时直接恢复产物并跳过 g++ 编译或转译；源码或配置变化会自动生成新缓存条目（C++ 宿主转译缓存使用 `host = "cpp-transpile"`，不会与旧的原生嵌入产物混淆）。缓存目录已加入 `.gitignore`。
+`build` 会按「源文件内容 + 有效 `.hyproj` 配置 + hywpy 版本 + 宿主/模式 + Python 扩展后缀 + 模块名」计算内容哈希，把产物缓存到项目根目录的 `.hywpycache/<hash>/`。命中缓存时直接恢复产物并跳过 g++ 编译或转译；源码或配置变化会自动生成新缓存条目（C++ 宿主转译缓存使用 `host = "cpp-transpile"`，新增的 `compile` 使用 `host = "cpp-compile"`，不会与旧的原生嵌入产物混淆）。`run` 为一次性执行：完成后会自动清理 `.hywpycache/`（以及旧名 `.hywcache/`），不在源码目录留下缓存目录；需要保留构建产物时请使用 `build` 或 `compile`。
 
 ### 源码映射
 
@@ -354,10 +358,11 @@ hywpy/
 ├── src/hywpy/
 │   ├── __init__.py             # 版本号（动态读取）
 │   ├── __main__.py             # python -m hywpy 入口
-│   ├── cli.py                  # new / check / build / run / info
-│   ├── builder.py              # check / build 流程编排、语法映射
+│   ├── cli.py                  # new / check / build / compile / run / info
+│   ├── builder.py              # check / build / compile 流程编排、语法映射
 │   ├── codegen.py              # 生成 Python 入口与 source map
 │   ├── cache.py                # 内容哈希缓存（.hywpycache）
+│   ├── runtime_bundle.py       # 为 compile 输出目录放置便携 Python 运行时
 │   ├── frozen.py               # 冻结版 hywpy.exe 运行时引导（懒解压标准库/Tcl/Tk）
 │   ├── toolchain.py            # 冻结版打包的 g++ 工具链懒解压与 PATH 激活
 │   ├── config.py               # .hyproj 解析与宿主语言解析
@@ -374,12 +379,13 @@ hywpy/
 │   │   ├── marshalling.py      # 类型编组规则与校验
 │   │   ├── cpp_scan.py         # 顶层 C++ 函数签名扫描
 │   │   ├── binding_gen.py      # 生成 pybind11 模块源码（Python→C++）
-│   │   └── embed_gen.py        # 生成嵌入 Python 的 C++ 可执行源码（C++→Python）
+│   │   ├── embed_gen.py        # 生成嵌入 Python 的原生宿主 C++ 源码
+│   │   └── script_embed_gen.py # 生成嵌入转译后 Python 脚本的 C++ 可执行源码
 │   ├── backends/
 │   │   └── cpp_backend.py      # 调用 g++ 编译扩展 / 可执行文件 / 纯 C++
 │   ├── runtime/
 │   │   └── io.py               # cout / cin / endl / ends / flush
-│   └── templates/              # Jinja2 模板（绑定代码、嵌入入口、项目骨架）
+│   └── templates/              # Jinja2 模板（绑定代码、嵌入入口、Python 脚本嵌入、项目骨架）
 ├── packaging/
 │   └── hywpy_entry.py          # PyInstaller 打包入口
 ├── scripts/
@@ -400,8 +406,8 @@ python -m build
 powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 ```
 
-- 测试包括前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量/自增自减/控制流/函数/输入输出/错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器回归、冻结运行时引导（标准库/Tcl 懒解压、预加载包重定向）、内置 g++ 工具链解压缓存、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
-- 当前共 383 个测试，整体行覆盖率约 91%（目标 ≥ 80%）。
+- 测试包括前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量/自增自减/控制流/函数/输入输出/大括号 `def`、`//` floor 除法/错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器回归、`compile` 生成 C++ 可执行文件与便携 Python 运行时、`run` 清理缓存目录、冻结运行时引导（标准库/Tcl 懒解压、预加载包重定向）、内置 g++ 工具链解压缓存、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
+- 当前共 411 个测试，整体行覆盖率约 90%（目标 ≥ 80%）。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 会把它精简打包；也可用 `-Gpp <路径>` 指定）。
 
 ## Git 提交约定
@@ -434,6 +440,8 @@ docs: rewrite README for hybrid toolchain
 - [x] PyInstaller 打包独立可执行文件 `hywpy.exe`
 - [x] `hywpy.exe` 内置完整 CPython 标准库、Tcl/Tk 与依赖（懒解压缓存），目标机器无需 Python
 - [x] `hywpy.exe` 内置 g++ 16.1.0 工具链（头文件/CRT/运行库/DLL/Python Include，懒解压缓存），目标机器无需 g++ 或 MSYS2
+- [x] `hywpy compile` 把 C++ 宿主转译结果嵌入 C++ 可执行文件，并附带便携 Python 运行时目录（无系统 Python 也能运行）
+- [x] `hywpy run` 执行后自动清理 `.hywpycache/`（及旧名 `.hywcache/`）
 - [ ] 更完整的 C++ 子集转译（类/结构体、模板、更多标准库方法等）
 - [ ] 原生嵌入路径的 `[bridge]` GIL / 异常策略接入
 - [ ] 内联 Python `def` 的 `$var` 插值与更多发行方式
