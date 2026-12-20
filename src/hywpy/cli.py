@@ -40,6 +40,16 @@ from hywpy.errors import HywpyError
 from hywpy.frontend import has_inline_python_defs, tokenize_cpp
 
 _PYTHON_BLOCK_RE = re.compile(r"(?m)^[ \t]*python[ \t]+(?:'''|\"\"\")")
+_CACHE_PATH_PAREN_RE = re.compile(r"\s*\([^()\n]*\.hywpycache[^()\n]*\)")
+_CACHE_PATH_RE = re.compile(r"(?:[A-Za-z]:)?[^\s()'\"]*\.hywpycache[^\s()'\"]*")
+
+
+def _sanitize_runtime_message(message: str) -> str:
+    cleaned = _CACHE_PATH_PAREN_RE.sub("", message)
+    cleaned = _CACHE_PATH_RE.sub("<hywpy cache>", cleaned)
+    return cleaned
+
+
 _CPP_BLOCK_RE = re.compile(r"(?m)^[ \t]*cpp[ \t]+(?:'''|\"\"\")")
 _CPP_PREPROCESSOR_RE = re.compile(
     r"(?m)^[ \t]*#[ \t]*(?:include|inc\w*|define|undef|pragma|ifdef|ifndef|if|elif|else|endif"
@@ -342,8 +352,9 @@ def _run_python_script(script: Path, script_args: Sequence[str]) -> int:
         print("error[E6001]: 程序被中断", file=sys.stderr)
         return 130
     except Exception as exc:  # noqa: BLE001 - user script runtime error
+        detail = _sanitize_runtime_message(str(exc))
         print(
-            f"error[E6001]: Python 运行时错误: {type(exc).__name__}: {exc}",
+            f"error[E6001]: Python 运行时错误: {type(exc).__name__}: {detail}",
             file=sys.stderr,
         )
         print(

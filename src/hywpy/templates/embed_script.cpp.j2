@@ -6,10 +6,39 @@
 #include <exception>
 #include <iostream>
 #include <string>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace py = pybind11;
 
 namespace {
+
+std::string hywpy_console_text(const std::string& text) {
+#ifdef _WIN32
+    if (text.empty()) {
+        return text;
+    }
+    const int size = static_cast<int>(text.size());
+    const int wide_size = MultiByteToWideChar(CP_UTF8, 0, text.data(), size, nullptr, 0);
+    if (wide_size <= 0) {
+        return text;
+    }
+    std::wstring wide(wide_size, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), size, wide.data(), wide_size);
+    const int ansi_size = WideCharToMultiByte(
+        CP_ACP, 0, wide.data(), wide_size, nullptr, 0, nullptr, nullptr);
+    if (ansi_size <= 0) {
+        return text;
+    }
+    std::string converted(ansi_size, '\0');
+    WideCharToMultiByte(
+        CP_ACP, 0, wide.data(), wide_size, converted.data(), ansi_size, nullptr, nullptr);
+    return converted;
+#else
+    return text;
+#endif
+}
 
 void install_hywpy_runtime() {
     py::module_ types = py::module_::import("types");
@@ -52,7 +81,7 @@ int main(int argc, char** argv) {
                 return code.cast<int>();
             }
             try {
-                std::cerr << py::str(code).cast<std::string>() << std::endl;
+                std::cerr << hywpy_console_text(py::str(code).cast<std::string>()) << std::endl;
             } catch (const std::exception&) {
             }
             return 1;
@@ -62,16 +91,20 @@ int main(int argc, char** argv) {
             std::string type_name =
                 py::str(value.attr("__class__").attr("__name__")).cast<std::string>();
             std::string message = py::str(value).cast<std::string>();
-            std::cerr << "error[E6001]: Python 运行时错误: " << type_name << ": "
-                      << message << std::endl;
-            std::cerr << "  = 提示: 请检查变量名、类型与运行期输入；运行期错误不会输出内部堆栈"
+            std::cerr << hywpy_console_text(
+                             "error[E6001]: Python 运行时错误: " + type_name + ": " + message)
+                      << std::endl;
+            std::cerr << hywpy_console_text(
+                             "  = 提示: 请检查变量名、类型与运行期输入；运行期错误不会输出内部堆栈")
                       << std::endl;
         } catch (const std::exception&) {
-            std::cerr << "error[E6001]: Python 运行时错误" << std::endl;
+            std::cerr << hywpy_console_text("error[E6001]: Python 运行时错误") << std::endl;
         }
         return 1;
     } catch (const std::exception& error) {
-        std::cerr << "error[E6001]: 程序运行失败: " << error.what() << std::endl;
+        std::cerr << hywpy_console_text(
+                         std::string("error[E6001]: 程序运行失败: ") + error.what())
+                  << std::endl;
         return 1;
     }
     return 0;

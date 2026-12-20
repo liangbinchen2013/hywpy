@@ -11,7 +11,13 @@ import pytest
 
 from hywpy import __version__
 from hywpy.backends.cpp_backend import executable_suffix
-from hywpy.cli import _looks_like_cpp_host, _resolve_target, _run_process, main
+from hywpy.cli import (
+    _looks_like_cpp_host,
+    _resolve_target,
+    _run_process,
+    _sanitize_runtime_message,
+    main,
+)
 from hywpy.config import load_config
 
 requires_gpp = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
@@ -1072,3 +1078,55 @@ def test_unmatched_parenthesis_diagnostic_distinguishes_bracket_types(tmp_path):
     assert "圆括号 '(' 未闭合" in result.stderr
     assert "遇到 '}'" in result.stderr
     assert "bad_paren.hywpy:5:13" in result.stderr
+
+
+def test_sanitize_runtime_message_removes_cache_extension_paths():
+    message = (
+        "cannot import name 'a' from '_hywpy_ext' "
+        "(C:\\\\Users\\\\x\\\\.hywpycache\\\\build\\\\nsnest\\\\_hywpy_ext.cp313-win_amd64.pyd)"
+    )
+
+    cleaned = _sanitize_runtime_message(message)
+
+    assert ".hywpycache" not in cleaned
+    assert "cannot import name 'a' from '_hywpy_ext'" in cleaned
+
+    generic = "failed in C:\\\\work\\\\.hywpycache\\\\build\\\\x\\\\main.py"
+    assert ".hywpycache" not in _sanitize_runtime_message(generic)
+
+
+def test_run_hides_cache_paths_from_runtime_errors(tmp_path):
+    script = tmp_path / "bad_import.py"
+    script.write_text(
+        "raise ImportError(\"cannot import name 'a' from '_hywpy_ext' "
+        '(C:\\\\work\\\\.hywpycache\\\\build\\\\x\\\\_hywpy_ext.pyd)")\n',
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, "run", str(script))
+
+    assert result.returncode == 1
+    assert "error[E6001]" in result.stderr
+    assert "ImportError" in result.stderr
+    assert ".hywpycache" not in result.stderr
+
+
+@requires_gpp
+def test_python_host_nested_namespace_exports_submodules_and_flat_alias(tmp_path):
+    source = tmp_path / "nested_ns.hywpy"
+    source.write_text(
+        "cpp '''\n"
+        "namespace a {\n"
+        "    namespace b {\n"
+        "        int f(int x) { return x + 100; }\n"
+        "    }\n"
+        "}\n"
+        "'''\n"
+        "print(a.b.f(1), a.f(1), f(1))\n",
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, "run", str(source))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "101 101 101"

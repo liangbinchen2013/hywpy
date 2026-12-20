@@ -49,3 +49,5 @@ def test_generate_script_executable_formats_python_runtime_errors() -> None:
     assert 'value.attr("__class__").attr("__name__")' in result.cpp_source
     assert "std::string message = py::str(value).cast<std::string>();" in result.cpp_source
     assert "运行期错误不会输出内部堆栈" in result.cpp_source
+    assert "hywpy_console_text" in result.cpp_source
+    assert "WideCharToMultiByte" in result.cpp_source
