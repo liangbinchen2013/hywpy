@@ -375,6 +375,85 @@ def interpolate_module(
     }
 
 
+def mask_comments(code: str, language: str) -> str:
+    """Blank comments with spaces while preserving offsets, newlines and strings."""
+    chars = list(code)
+    length = len(code)
+    index = 0
+    if language == "cpp":
+        while index < length:
+            char = code[index]
+            if char in {'"', "'"}:
+                quote = char
+                index += 1
+                while index < length:
+                    if code[index] == "\\" and index + 1 < length:
+                        index += 2
+                        continue
+                    if code[index] == quote:
+                        index += 1
+                        break
+                    index += 1
+                continue
+            if code.startswith("//", index):
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                while index < length and code[index] not in "\r\n":
+                    chars[index] = " "
+                    index += 1
+                continue
+            if code.startswith("/*", index):
+                chars[index] = chars[index + 1] = " "
+                index += 2
+                while index < length:
+                    if code.startswith("*/", index):
+                        chars[index] = chars[index + 1] = " "
+                        index += 2
+                        break
+                    if code[index] not in "\r\n":
+                        chars[index] = " "
+                    index += 1
+                continue
+            index += 1
+        return "".join(chars)
+
+    while index < length:
+        char = code[index]
+        if code.startswith('"""', index) or code.startswith("'''", index):
+            quote = code[index : index + 3]
+            index += 3
+            while index < length:
+                if code[index] == "\\" and index + 1 < length:
+                    index += 2
+                    continue
+                if code.startswith(quote, index):
+                    index += 3
+                    break
+                index += 1
+            continue
+        if char in {'"', "'"}:
+            quote = char
+            index += 1
+            while index < length:
+                if code[index] == "\\" and index + 1 < length:
+                    index += 2
+                    continue
+                if code[index] == quote:
+                    index += 1
+                    break
+                if code[index] in "\r\n":
+                    break
+                index += 1
+            continue
+        if char == "#":
+            while index < length and code[index] not in "\r\n":
+                chars[index] = " "
+                index += 1
+            continue
+        index += 1
+    return "".join(chars)
+
+
 def interpolate_block(
     block: EmbedBlock,
     module: Module,
@@ -407,7 +486,16 @@ def interpolate_block(
             )
         return formatter(bindings.literals[name])
 
-    return _INTERPOLATION_RE.sub(replace, block.code)
+    language = "python" if block.language == "python" else "cpp"
+    masked = mask_comments(block.code, language)
+    parts: list[str] = []
+    last = 0
+    for match in _INTERPOLATION_RE.finditer(masked):
+        parts.append(block.code[last : match.start()])
+        parts.append(replace(match))
+        last = match.end()
+    parts.append(block.code[last:])
+    return "".join(parts)
 
 
 def _interpolation_error(
@@ -438,4 +526,5 @@ __all__ = [
     "format_python_literal",
     "interpolate_block",
     "interpolate_module",
+    "mask_comments",
 ]

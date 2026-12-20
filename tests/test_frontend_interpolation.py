@@ -281,3 +281,43 @@ def test_cpp_host_interpolates_untyped_top_level_literal_into_python_block() -> 
     (block,) = module.blocks
 
     assert interpolate_module(module) == {block: "\nresult = range(3)\n"}
+
+
+def test_interpolation_skips_cpp_comments_and_python_comments() -> None:
+    module = parse(
+        "N = 10\n"
+        "cpp '''\n"
+        "// $UNDEF_LINE\n"
+        "/* $UNDEF_BLOCK */\n"
+        "int f() { return $N; }\n"
+        "'''\n"
+        "print(f())\n",
+        filename="comment.hywpy",
+        host="python",
+    )
+    (cpp_block,) = module.blocks
+    result = interpolate_module(module)[cpp_block]
+    assert "// $UNDEF_LINE" in result
+    assert "/* $UNDEF_BLOCK */" in result
+    assert "return 10;" in result
+
+    python_block_module = parse(
+        "python '''\n# $UNDEF_PY\ndef f():\n    return 7\n'''\nint main() { return 0; }\n",
+        filename="pycomment.hywpy",
+        host="cpp",
+    )
+    (python_block,) = python_block_module.blocks
+    py_result = interpolate_module(python_block_module)[python_block]
+    assert "# $UNDEF_PY" in py_result
+    assert "return 7" in py_result
+
+
+def test_interpolation_keeps_dollar_in_defined_variable_comments() -> None:
+    module = parse(
+        "N = 10\ncpp '''\n// keep $N in comment\nint f() { return 1; }\n'''\n",
+        filename="comment_defined.hywpy",
+        host="python",
+    )
+    (block,) = module.blocks
+    result = interpolate_module(module)[block]
+    assert "// keep $N in comment" in result
