@@ -256,6 +256,7 @@ int main() {
 
 ```python
 import math
+
 print(math.sqrt(16))
 ```
 
@@ -336,7 +337,7 @@ print(scale(5))   # 50
   class _Cout:
       def __lshift__(self, item):
           sys.stdout.write(_to_str(item))
-          return self   # 返回 self 支持链式
+          return self  # 返回 self 支持链式
   ```
 - **`cin >> x` 必须转译**：`>>` 右侧作为值传入，运行时拿不到左值引用，无法写回变量。
 - **符号表驱动 caster**：`int x; cin >> x;` → `x = int(_read_token())`；未声明变量按 string 处理并告警。
@@ -491,8 +492,8 @@ gil = "auto"               # auto | manual
 
 ```python
 # hywpy/runtime/__init__.py
-from .io import cout, cin, endl, ends, flush          # C++ 模式兼容
-from .bridge import call, gil_acquire, marshal        # 混合模式辅助
+from .io import cout, cin, endl, ends, flush  # C++ 模式兼容
+from .bridge import call, gil_acquire, marshal  # 混合模式辅助
 ```
 
 - `io.py`：`_Cout` / `_Cin` 实现，见 7.4。
