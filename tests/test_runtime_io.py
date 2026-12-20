@@ -224,6 +224,7 @@ def test_cpp_string_mutation_find_npos_and_methods() -> None:
     assert text < "b"
     assert "Zc" in text
     assert str(_hywpy_string("x", 3)) == "xxx"
+    assert str(_hywpy_string(3, _CppChar("x"))) == "xxx"
     assert str(_hywpy_substr(text, 1, 2)) == "Zc"
     assert str(_hywpy_string(text)) == "aZc!"
     copy = _hywpy_string(text)

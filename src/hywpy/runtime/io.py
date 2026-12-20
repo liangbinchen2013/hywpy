@@ -366,6 +366,8 @@ class _CppString:
 
 def _hywpy_string(value: Any = "", count: Any = None) -> _CppString:
     if count is not None:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return _CppString(count, value)
         return _CppString(value, count)
     if isinstance(value, _CppString):
         return _CppString(value)
