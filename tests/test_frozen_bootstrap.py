@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sys
+import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,32 @@ def _make_bundle(tmp_path: Path) -> Path:
     (base / "tcl" / "tcl8.6").mkdir(parents=True)
     (base / "tcl" / "tk8.6").mkdir(parents=True)
     return base
+
+
+def _make_zip_bundle(tmp_path: Path) -> Path:
+    base = tmp_path / "_MEI_zip"
+    base.mkdir(parents=True)
+    (base / "DLLs").mkdir()
+    with zipfile.ZipFile(base / "python_lib.zip", "w") as archive:
+        archive.writestr("hywpy_zip_probe.py", "VALUE = 42\n")
+        archive.writestr("hywpy_zip_pkg/__init__.py", "")
+        archive.writestr("hywpy_zip_pkg/sub.py", "VALUE = 7\n")
+        archive.writestr("hywpy_zip_preloaded/__init__.py", "")
+        archive.writestr("hywpy_zip_preloaded/extra.py", "VALUE = 9\n")
+    (base / "python_lib.version").write_text("libv1\n", encoding="utf-8")
+    with zipfile.ZipFile(base / "tcl.zip", "w") as archive:
+        archive.writestr("tcl8.6/init.tcl", "# tcl")
+        archive.writestr("tk8.6/tk.tcl", "# tk")
+    (base / "tcl.version").write_text("tclv1\n", encoding="utf-8")
+    return base
+
+
+def _prepare_zip_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "path", [])
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    monkeypatch.delenv("TCL_LIBRARY", raising=False)
+    monkeypatch.delenv("TK_LIBRARY", raising=False)
+    monkeypatch.delattr(os, "add_dll_directory", raising=False)
 
 
 def test_configure_frozen_runtime_is_noop_outside_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -242,3 +270,180 @@ def test_preloaded_non_stdlib_packages_are_left_untouched(
     frozen.configure_frozen_runtime(bundle_dir=base, frozen=True)
 
     assert list(fake.__path__) == ["/somewhere/else"]
+
+
+def test_zip_bundle_extracts_stdlib_lazily_on_first_missing_import(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _make_zip_bundle(tmp_path)
+    cache = tmp_path / "cache"
+    _prepare_zip_runtime(monkeypatch)
+
+    configured = frozen.configure_frozen_runtime(
+        bundle_dir=base,
+        frozen=True,
+        cache_root=cache,
+    )
+
+    assert configured == base
+    target = cache / "python-lib-libv1"
+    assert not target.exists()
+    assert not any(isinstance(f, frozen._BundledStdlibFinder) for f in sys.meta_path)
+    lazy_finders = [f for f in sys.meta_path if isinstance(f, frozen._LazyStdlibFinder)]
+    assert len(lazy_finders) == 1
+    assert not (cache / "tcl-tclv1").exists()
+    assert "TCL_LIBRARY" not in os.environ
+    assert str(base / "DLLs") in sys.path
+
+    spec = lazy_finders[0].find_spec("hywpy_zip_probe")
+
+    assert spec is not None
+    assert spec.origin is not None
+    assert Path(spec.origin) == target / "hywpy_zip_probe.py"
+    assert (target / "hywpy_zip_probe.py").is_file()
+    assert (target / frozen._COMPLETE_MARKER).is_file()
+    assert isinstance(sys.meta_path[0], frozen._BundledStdlibFinder)
+    assert sys.path[0] == str(target)
+    assert lazy_finders[0]._done is True
+    assert lazy_finders[0].find_spec("hywpy_zip_probe") is None
+
+
+def test_zip_bundle_extracts_tcl_only_when_tkinter_is_imported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _make_zip_bundle(tmp_path)
+    cache = tmp_path / "cache"
+    _prepare_zip_runtime(monkeypatch)
+    frozen.configure_frozen_runtime(bundle_dir=base, frozen=True, cache_root=cache)
+    # Extract the python lib first via the lazy finder.
+    lazy = next(f for f in sys.meta_path if isinstance(f, frozen._LazyStdlibFinder))
+    lazy.find_spec("hywpy_zip_probe")
+    finder = sys.meta_path[0]
+    assert isinstance(finder, frozen._BundledStdlibFinder)
+    assert not (cache / "tcl-tclv1").exists()
+
+    result = finder.find_spec("tkinter")
+
+    assert result is None
+    tcl_target = cache / "tcl-tclv1"
+    assert (tcl_target / "tcl8.6" / "init.tcl").is_file()
+    assert (tcl_target / frozen._COMPLETE_MARKER).is_file()
+    assert os.environ["TCL_LIBRARY"] == str(tcl_target / "tcl8.6")
+    assert os.environ["TK_LIBRARY"] == str(tcl_target / "tk8.6")
+    # Repeated tkinter lookups reuse the cache.
+    finder.find_spec("tkinter.zzz")
+    assert os.environ["TCL_LIBRARY"] == str(tcl_target / "tcl8.6")
+
+
+def test_zip_bundle_redirects_preloaded_packages_during_lazy_import(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _make_zip_bundle(tmp_path)
+    cache = tmp_path / "cache"
+    _prepare_zip_runtime(monkeypatch)
+    fake = types.ModuleType("hywpy_zip_preloaded")
+    fake_path = [str(tmp_path / "fake_location")]
+    fake.__path__ = fake_path  # type: ignore[attr-defined]
+    fake.__file__ = str(tmp_path / "fake_location" / "__init__.py")
+    fake.__spec__ = None
+    monkeypatch.setitem(sys.modules, "hywpy_zip_preloaded", fake)
+
+    frozen.configure_frozen_runtime(bundle_dir=base, frozen=True, cache_root=cache)
+    lazy = next(f for f in sys.meta_path if isinstance(f, frozen._LazyStdlibFinder))
+
+    spec = lazy.find_spec("hywpy_zip_preloaded.extra", fake_path)
+
+    target = cache / "python-lib-libv1"
+    assert spec is not None
+    assert spec.origin is not None
+    assert Path(spec.origin) == target / "hywpy_zip_preloaded" / "extra.py"
+    # The original __path__ list was updated in place for the in-flight import.
+    assert fake_path == [str(target / "hywpy_zip_preloaded")]
+    assert fake.__file__ == str(target / "hywpy_zip_preloaded" / "__init__.py")
+
+
+def test_zip_bundle_reuses_cached_stdlib_without_lazy_finder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _make_zip_bundle(tmp_path)
+    cache = tmp_path / "cache"
+    _prepare_zip_runtime(monkeypatch)
+    frozen.configure_frozen_runtime(bundle_dir=base, frozen=True, cache_root=cache)
+    lazy = next(f for f in sys.meta_path if isinstance(f, frozen._LazyStdlibFinder))
+    lazy.find_spec("hywpy_zip_probe")
+
+    # Simulate a second process start with the cache already populated.
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    monkeypatch.setattr(sys, "path", [])
+    frozen.configure_frozen_runtime(bundle_dir=base, frozen=True, cache_root=cache)
+
+    target = cache / "python-lib-libv1"
+    assert sys.path[0] == str(target)
+    assert isinstance(sys.meta_path[0], frozen._BundledStdlibFinder)
+    assert not any(isinstance(f, frozen._LazyStdlibFinder) for f in sys.meta_path)
+
+
+def test_zip_bundle_corrupt_stdlib_archive_raises_e3005(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hywpy.errors import HywpyError
+
+    base = _make_zip_bundle(tmp_path)
+    (base / "python_lib.zip").write_bytes(b"broken")
+    cache = tmp_path / "cache"
+    _prepare_zip_runtime(monkeypatch)
+    frozen.configure_frozen_runtime(bundle_dir=base, frozen=True, cache_root=cache)
+    lazy = next(f for f in sys.meta_path if isinstance(f, frozen._LazyStdlibFinder))
+
+    with pytest.raises(HywpyError) as excinfo:
+        lazy.find_spec("hywpy_zip_probe")
+
+    assert excinfo.value.code == "E3005"
+    assert "内置 Python 标准库" in excinfo.value.message
+    assert "HYWPY_PYTHON_CACHE" in (excinfo.value.hint or "")
+    assert not (cache / "python-lib-libv1").exists()
+    assert not (cache / "python-lib-libv1.extracting").exists()
+
+
+def test_zip_bundle_corrupt_tcl_archive_raises_e3005(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hywpy.errors import HywpyError
+
+    base = _make_zip_bundle(tmp_path)
+    (base / "tcl.zip").write_bytes(b"broken")
+    cache = tmp_path / "cache"
+    _prepare_zip_runtime(monkeypatch)
+    frozen.configure_frozen_runtime(bundle_dir=base, frozen=True, cache_root=cache)
+    lazy = next(f for f in sys.meta_path if isinstance(f, frozen._LazyStdlibFinder))
+    lazy.find_spec("hywpy_zip_probe")
+    finder = sys.meta_path[0]
+
+    with pytest.raises(HywpyError) as excinfo:
+        finder.find_spec("tkinter")
+
+    assert excinfo.value.code == "E3005"
+    assert "内置 Tcl/Tk 数据" in excinfo.value.message
+    assert not (cache / "tcl-tclv1").exists()
+
+
+def test_zip_bundle_default_cache_root_uses_env_override(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _make_zip_bundle(tmp_path)
+    override = tmp_path / "python-cache"
+    _prepare_zip_runtime(monkeypatch)
+    monkeypatch.setenv("HYWPY_PYTHON_CACHE", str(override))
+    frozen.configure_frozen_runtime(bundle_dir=base, frozen=True)
+    lazy = next(f for f in sys.meta_path if isinstance(f, frozen._LazyStdlibFinder))
+
+    lazy.find_spec("hywpy_zip_probe")
+
+    assert (override / "python-lib-libv1" / "hywpy_zip_probe.py").is_file()
