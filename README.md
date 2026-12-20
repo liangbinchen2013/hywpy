@@ -171,7 +171,7 @@ print(add(3, 5))
 - **自增自减与复合赋值**：`a++`、`++a`、`a--`、`--a` 作为语句转成 `a += 1` / `a -= 1`；作为表达式（如 `std::cout << a++`）用 Python 海象运算符保持“先取值后自增”的语义；`+=`、`-=`、`*=`、`/=`、`%=` 等复合赋值保留。
 - **输出**：`std::cout << x << " " << y << std::endl;`（或 `using namespace std;` 后的 `cout`）转成 `print(...)`：多个 `<<` 项之间用 `sep=""` 连接，遇到 `std::endl` 换行；无 `endl` 的语句使用 `end=""` 保持 C++ 不换行行为。`std::endl` 出现在链中间时会拆成多条 `print`；`std::flush` / `std::ends` 被忽略。
 - **输入**：`std::cin >> a >> b;`（或 `cin`）转成从 `hywpy.runtime.cin` 读取：按变量声明的类型选择 `read_int()` / `read_float()` / `read_bool()`，字符串或其他情况用 `read_token()`。
-- **控制流**：支持 `if (...) { ... } else if (...) { ... } else { ... }`、`while (...) { ... }`、C 风格 `for (int i = 0; i < n; i++) { ... }` 与范围 `for (auto x : values) { ... }`、`break` / `continue`；单一语句体（不写大括号）也支持。`for` 头部为简单 `<` / `<=` / `>` / `>=` / `!=` 与 `i++` / `i--` / `i += k` 时生成 Python `range(...)`，否则退化为 `while` + 原始初始化/步进语句。`do...while` 暂不支持（报 `E1003`）。
+- **控制流**：支持 `if (...) { ... } else if (...) { ... } else { ... }`、`while (...) { ... }`、C 风格 `for (int i = 0; i < n; i++) { ... }` 与范围 `for (auto x : values) { ... }`、`break` / `continue`；也支持 Python 冒号缩进风格 `for i in range(1, a):`、`if 条件:` / `elif 条件:` / `else:`、`while 条件:`（可嵌套，单行套件 `if x > 0: x -= 1` 也支持）；单一语句体（不写大括号）也支持。`for` 头部为简单 `<` / `<=` / `>` / `>=` / `!=` 与 `i++` / `i--` / `i += k` 时生成 Python `range(...)`，否则退化为 `while` + 原始初始化/步进语句。`do...while` 暂不支持（报 `E1003`）。
 - **函数**：`main(...)` 展开为 Python 顶层代码；`main(int argc, char** argv)` 会自动注入 `argc = len(sys.argv)` 与 `argv = sys.argv`。其他 `返回类型 名称(参数) { ... }` 以及 `def 名称(参数) { ... }` 都转成 Python `def 名称(参数):`（忽略 C++ 类型、保留默认参数值），`return` 与 `void` 函数均可使用。
 - **表达式**：`true` / `false` / `nullptr` / `NULL` → `True` / `False` / `None`；`&&` / `||` / `!` → `and` / `or` / `not`；三元 `cond ? a : b` → `(a if cond else b)`；`std::string(...)` / `std::to_string(...)` → `str(...)`；`v.size()` / `s.length()` → `len(...)`；`std::vector<int>{...}` → Python 列表；`py::call("名称", args...).cast<T>()` → `名称(args...)`（兼容早期 `python '''` 块示例的写法）。
 - **忽略项**：`#include`、`#define` 等预处理行与 `using namespace std;` 被忽略；`//`（非 floor 除法上下文）与 `/* ... */` 注释被丢弃。
@@ -414,7 +414,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 ```
 
 - 测试包括前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量/自增自减/控制流/函数/输入输出/大括号 `def`、`//` floor 除法/错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器回归、`compile` 生成 C++ 可执行文件与便携 Python 运行时、`run` 清理缓存目录、冻结运行时引导（标准库/Tcl 懒解压、预加载包重定向）、内置 g++ 工具链解压缓存、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
-- 当前共 418 个测试，整体行覆盖率约 90%（目标 ≥ 80%）。
+- 当前共 422 个测试，整体行覆盖率约 90%（目标 ≥ 80%）。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 会把它精简打包；也可用 `-Gpp <路径>` 指定）。
 
 ## Git 提交约定
