@@ -173,3 +173,32 @@ def test_marshalling_table_covers_documented_types() -> None:
     cpp_types = " ".join(rule.cpp_type for rule in marshalling.MARSHALLING_TABLE)
     for keyword in ("int", "float", "double", "bool", "std::string", "std::vector", "std::map"):
         assert keyword in cpp_types
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("const char*", "std::string"),
+        ("char", "char"),
+        ("unsigned char", "unsigned char"),
+        ("size_t", "size_t"),
+        ("ssize_t", "ssize_t"),
+        ("ptrdiff_t", "ptrdiff_t"),
+        ("int64_t", "int64_t"),
+        ("uint32_t", "uint32_t"),
+    ],
+)
+def test_validate_param_type_accepts_char_and_size_types(raw: str, expected: str) -> None:
+    assert marshalling.validate_param_type(raw, context="参数") == expected
+
+
+@pytest.mark.parametrize("raw", ["const char*", "char", "size_t", "short"])
+def test_validate_return_type_accepts_char_and_size_types(raw: str) -> None:
+    result = marshalling.validate_return_type(raw, context="返回")
+    assert result == marshalling.normalize_cpp_type("std::string" if raw == "const char*" else raw)
+
+
+def test_python_type_of_char_and_const_char_pointer() -> None:
+    assert marshalling.python_type_of("char") == "str"
+    assert marshalling.python_type_of("const char*") == "str"
+    assert marshalling.python_type_of("size_t") == "int"

@@ -17,16 +17,33 @@ INT_TYPES = frozenset(
         "unsigned long",
         "long long",
         "unsigned long long",
+        "char",
+        "signed char",
+        "unsigned char",
+        "size_t",
+        "ssize_t",
+        "ptrdiff_t",
+        "int8_t",
+        "int16_t",
+        "int32_t",
+        "int64_t",
+        "uint8_t",
+        "uint16_t",
+        "uint32_t",
+        "uint64_t",
     }
 )
 FLOAT_TYPES = frozenset({"float", "double"})
+CHAR_TYPES = frozenset({"char", "signed char", "unsigned char"})
 
 SUPPORTED_VALUE_HINT = (
     "当前支持标量、std::string、std::vector、std::map、std::optional、std::tuple；"
     "其他类型需手动编写 pybind11 绑定"
 )
-POINTER_HINT = "指针类型无法自动编组，需手动编写 pybind11 绑定（参见设计文档 8.4 节）"
-CUSTOM_TYPE_HINT = "自定义 class/struct 的自动绑定将在 v0.2 提供，可先在 C++ 块中手动绑定"
+POINTER_HINT = (
+    "仅支持 const char* 形式的字符串指针；其他指针类型无法自动编组，需手动编写 pybind11 绑定"
+)
+CUSTOM_TYPE_HINT = "自定义 class/struct 暂不支持自动绑定，可手动编写 pybind11 绑定"
 
 
 @dataclass(frozen=True)
@@ -91,7 +108,12 @@ def _check_value_type(type_text: str) -> tuple[bool, str | None, str | None]:
         return False, "类型修饰符无法自动编组", None
     if type_text == "void":
         return False, "void 只能作为返回类型", None
-    if type_text in INT_TYPES or type_text in FLOAT_TYPES or type_text == "std::string":
+    if (
+        type_text in INT_TYPES
+        or type_text in CHAR_TYPES
+        or type_text in FLOAT_TYPES
+        or type_text == "std::string"
+    ):
         return True, None, None
     if type_text == "bool":
         return True, None, None
@@ -167,6 +189,8 @@ def validate_param_type(
     reason: str | None = None
     hint: str | None = None
 
+    if type_text == "const char*":
+        return "std::string"
     if "*" in type_text:
         reason, hint = "指针类型无法自动编组", POINTER_HINT
     elif type_text.endswith("&&"):
@@ -203,6 +227,8 @@ def validate_return_type(
     reason: str | None = None
     hint: str | None = None
 
+    if type_text == "const char*":
+        return "std::string"
     if "*" in type_text:
         reason, hint = "指针返回类型无法自动编组", POINTER_HINT
     elif "&" in type_text:
@@ -221,11 +247,15 @@ def validate_return_type(
 def python_type_of(cpp_type: str) -> str:
     """Describe the Python-side type for a supported C++ value type."""
     type_text = normalize_cpp_type(cpp_type)
+    if type_text == "const char*":
+        return "str"
     if type_text.startswith("const "):
         type_text = type_text[len("const ") :].strip()
     if type_text.endswith("&"):
         type_text = type_text[:-1].strip()
 
+    if type_text in CHAR_TYPES:
+        return "str"
     if type_text in INT_TYPES:
         return "int"
     if type_text in FLOAT_TYPES:
