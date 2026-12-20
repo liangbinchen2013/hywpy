@@ -320,7 +320,16 @@ print(add(3, 5))
 - C++ 风格：`if (...) { ... } else if (...) { ... } else { ... }`、`while (...) { ... }`、`for (int i = 0; i < n; i++) { ... }`、值形式范围 `for (auto x : values) { ... }`、`break` / `continue`；支持单语句体（不写大括号）。范围 `for` 引用形式 `for (auto& x : values)` / `for (int& x : v)` / `for (char& c : s)` 会按引用写回容器（通过索引别名实现），`const auto&` 等等价只读遍历。
 - Python 冒号缩进风格：`for i in range(1, a):`、`if 条件:` / `elif 条件:` / `else:`、`while 条件:`，可互相嵌套，也支持单行套件 `if score > 20: score += 1`。
 - 简单 `for` 头部会转成 Python `range(...)`（支持多变量初始化与多步进，如 `for (int i = 0, j = 3; i < j; i++, j--)`、步长为 2、双精度浮点循环）；复杂条件（如 `i < (n + 1) / 2`）会退化为 `while` + 初始化/步进语句。`do...while` 暂不支持（报 `E1003`）。
-- `switch`、`struct`、`class`、`template` 等仅面向原生 C++ 的构造在方言中会报到清晰的 `E1003`，提示改用标准 C++ 写法（自动原生编译）。
+- `switch`、`template`、`typedef`、`enum`、`union`、`namespace` 等仅面向原生 C++ 的构造在方言中会报到清晰的 `E1003`，提示改用标准 C++ 写法（自动原生编译）。
+
+### `class` / `struct`（方言）
+
+- 支持 `class Name { ... }` 与 `struct Name { ... }`（末尾 `;` 可选）：字段可写 `int x;`、`int x = 5` 或逐行无分号声明；`public:` / `private:` / `protected:` 访问标签会被忽略。
+- 只有字段没有显式构造函数时会自动生成 `__init__(self, field=None, ...)`：不传参时按类型默认（`0` / `0.0` / `False` / 空字符串 / 容器），也支持按位置传参，如 `Edge()`、`Edge(v, cap, rev)`；无显式构造的带方法类同样会生成默认构造。
+- 支持显式 Python 风格 `def __init__(self, ...) { ... }` 与 C++ 风格构造函数 `Name(params) : field(expr), ... { ... }`（含成员初始化列表），以及析构函数 `~Name()`（映射为 `__del__`）。
+- 支持 Python 风格 `def method(self, ...) { ... }` 与 C++ 风格 `返回类型 method(params) { ... }`（可带 `const` / `noexcept` / `override` / `final`）；方法内可直接引用字段或方法名（自动解析为 `self.`），也支持 `this->field`；形参、局部变量与循环变量会正确遮蔽同名字段，不会误改字段。
+- 支持按值对象声明 `Edge e`、`Edge e(args)`、`Edge e = Edge(args)`，以及字段读写与方法调用；类定义即使写在调用函数之后也会自动提升到调用之前。
+- 限制：不支持继承（`class D : public B`）、虚函数/重载/模板类/静态成员等，这类写法请使用标准 C++ 原生编译。
 
 ### 函数
 
@@ -560,8 +569,8 @@ python -m build
 powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 ```
 
-- 当前共 **495 个测试**通过，整体行覆盖率约 **88%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
-- 测试覆盖前端解析/插值/内联 `def` 提取（含注释跳过）、C++ 宿主 → Python 转译（变量、长整型/字符/可变字符串、自动 `global`、块作用域与循环变量作用域、范围 `for` 引用写回、内建函数防遮蔽、下标自增表达式、STL 容器/算法与字符串辅助、整数截断除模、控制流、Python 冒号块、函数提升、输入输出格式化、错误行号映射）、类型编组（`const char*`、`char`、`size_t` 等）、绑定生成（单层/嵌套命名空间子模块与适配 lambda）、g++ 真实编译导入扩展、原生嵌入生成器、标准 C++ / OI 原生编译（STL、指针、结构体、`bits/stdc++.h`）、`compile` 生成独立可执行文件与便携 Python 运行时、`run` 清理缓存与友好运行期错误、冻结运行时引导、内置 g++ 工具链解压缓存、缓存命中与端到端 CLI 子进程测试。
+- 当前共 **516 个测试**通过，整体行覆盖率约 **87%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
+- 测试覆盖前端解析/插值/内联 `def` 提取（含注释跳过）、C++ 宿主 → Python 转译（变量、长整型/字符/可变字符串、自动 `global`、块作用域与循环变量作用域、函数提升、`class`/`struct` 字段与方法、`this->`、范围 `for` 引用写回、内建函数防遮蔽、下标自增表达式（含多级嵌套下标）、STL 容器/算法与字符串辅助、整数截断除模、控制流、Python 冒号块、输入输出格式化、错误行号映射）、类型编组（`const char*`、`char`、`size_t` 等）、绑定生成（单层/嵌套命名空间子模块与适配 lambda）、g++ 真实编译导入扩展、原生嵌入生成器、标准 C++ / OI 原生编译（STL、指针、结构体、`bits/stdc++.h`）、`compile` 生成独立可执行文件与便携 Python 运行时、`run` 清理缓存与友好运行期错误、冻结运行时引导、内置 g++ 工具链解压缓存、缓存命中与端到端 CLI 子进程测试。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 负责精简并压缩工具链）。
 - 提交约定：小步原子提交，每个提交自洽并通过测试，新功能附带测试，使用 Conventional Commits（如 `feat(cli): ...`、`fix(frontend): ...`、`build: ...`、`docs: ...`）。
 
@@ -571,7 +580,8 @@ powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 
 **已知限制**
 
-- Python 风格 C++ 方言是为脚本式混合写法提供的转译子集，不追求完整 C++ 语义：类、模板、Lambda、指针算术、运算符重载、`switch` 等请直接使用标准 C++ 写法（会自动走原生 g++ 编译）。
+- Python 风格 C++ 方言是为脚本式混合写法提供的转译子集，不追求完整 C++ 语义：模板、Lambda、指针算术、运算符重载、继承、`switch` 等请直接使用标准 C++ 写法（会自动走原生 g++ 编译）。
+- 方言函数参数均为 Python 调用/引用传递：按值声明的 `std::vector` / `std::map` / `std::string` 形参在函数内修改时会影响调用方实参，数组、字符串、映射不会自动按值复制；需要完整 C++ 值语义或性能时请使用标准 C++ 原生编译（或手动复制参数）。
 - 内联 Python `def` / 显式 `python` 块已支持 `$var` 字面量插值；仅顶层的字面量赋值可用于插值（非常量表达式会报 `E2002`）。
 - `hywpy compile` 仅支持标准 C++ / 纯 C++ 与 Python 风格 C++ 宿主，不支持 Python 宿主模块（报 `E3005`）。
 - `hywpy.exe` 当前面向 Windows x64、CPython 3.13 与 MSYS2 UCRT64 g++ 16.1.0；内置工具链包含 C++ 标准库与 Windows 系统 API 导入库，不包含第三方 C++ 库。
@@ -589,7 +599,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 - [x] C++ 宿主转译为 Python 执行
 - [x] 标准 C++ / OI 竞赛写法原生 g++ 编译（指针、STL、结构体、模板、Lambda、`bits/stdc++.h` 等）
 - [x] C++ 宿主自动区分标准 C++ 原生编译与 Python 风格转译
-- [x] 方言函数自动 `global`、Python 冒号缩进控制流、大括号 `def`
+- [x] 方言函数自动 `global`、Python 冒号缩进控制流、大括号 `def`、`class` / `struct` 字段与方法、嵌套下标自增、`char` 整数提升与内建防遮蔽
 - [x] `hywpy compile` 生成独立原生 `.exe` 或带便携 Python 运行时的 `.exe`
 - [x] `hywpy run` 执行后自动清理 `.hywpycache/`（及旧名 `.hywcache/`）
 - [x] PyInstaller 打包 `hywpy.exe`，内置完整 Python 标准库、Tcl/Tk、运行依赖与 g++ 工具链
