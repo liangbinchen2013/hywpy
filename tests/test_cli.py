@@ -11,7 +11,7 @@ import pytest
 
 from hywpy import __version__
 from hywpy.backends.cpp_backend import executable_suffix
-from hywpy.cli import main
+from hywpy.cli import _run_process, main
 from hywpy.config import load_config
 
 requires_gpp = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
@@ -491,3 +491,30 @@ def test_frozen_run_uses_internal_python_command(tmp_path, monkeypatch):
 
     assert main(["run", str(script), "x"]) == 0
     assert captured == [[sys.executable, "_python", str(script), "x"]]
+
+
+def test_run_process_returns_exit_code_when_frozen(monkeypatch):
+    captured: list[list[str]] = []
+
+    def fake_run(command, *, check=False):
+        captured.append(command)
+        return subprocess.CompletedProcess(command, 5)
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr("hywpy.cli.subprocess.run", fake_run)
+
+    assert _run_process(["prog", "--x"]) == 5
+    assert captured == [["prog", "--x"]]
+
+
+def test_run_process_returns_exit_code_when_not_frozen(monkeypatch):
+    captured: list[list[str]] = []
+
+    def fake_run(command, *, check=False):
+        captured.append(command)
+        return subprocess.CompletedProcess(command, 7)
+
+    monkeypatch.setattr("hywpy.cli.subprocess.run", fake_run)
+
+    assert _run_process(["prog"]) == 7
+    assert captured == [["prog"]]

@@ -197,14 +197,36 @@ def _cmd_run(args: argparse.Namespace) -> int:
             assert target.entry_path is not None
             command = _python_command(target.entry_path, args.script_args)
     try:
-        completed = subprocess.run(command, check=False)
+        return _run_process(command)
     except OSError as exc:
         raise HywpyError(
             "E3005",
             f"无法启动程序: {exc}",
             hint="请检查解释器或可执行文件路径是否有效",
         ) from exc
-    return completed.returncode
+
+
+def _run_process(command: Sequence[str]) -> int:
+    if sys.platform != "win32" or not getattr(sys, "frozen", False):
+        return subprocess.run(command, check=False).returncode
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    get_dll_directory = kernel32.GetDllDirectoryW
+    get_dll_directory.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p]
+    get_dll_directory.restype = ctypes.c_uint32
+    set_dll_directory = kernel32.SetDllDirectoryW
+    set_dll_directory.argtypes = [ctypes.c_wchar_p]
+    set_dll_directory.restype = ctypes.c_int
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = get_dll_directory(len(buffer), buffer)
+    previous = buffer.value if length else None
+    set_dll_directory(None)
+    try:
+        return subprocess.run(command, check=False).returncode
+    finally:
+        if previous:
+            set_dll_directory(previous)
 
 
 def _python_command(script: Path, script_args: Sequence[str]) -> list[str]:
