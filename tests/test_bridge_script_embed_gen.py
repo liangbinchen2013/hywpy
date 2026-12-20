@@ -40,3 +40,12 @@ def test_generate_script_executable_handles_raw_delimiter_conflict() -> None:
     assert 'R"HYWPY_PY(' in result.cpp_source
     assert 'R"HYWPY_PY_(' in result.cpp_source
     assert 'text = ")HYWPY_PY"' in result.cpp_source
+
+
+def test_generate_script_executable_formats_python_runtime_errors() -> None:
+    result = generate_script_executable("raise ValueError('boom')\n")
+
+    assert "error[E6001]: Python 运行时错误: " in result.cpp_source
+    assert 'value.attr("__class__").attr("__name__")' in result.cpp_source
+    assert "std::string message = py::str(value).cast<std::string>();" in result.cpp_source
+    assert "运行期错误不会输出内部堆栈" in result.cpp_source

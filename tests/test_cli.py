@@ -995,3 +995,38 @@ def test_run_dialect_python_colon_for_loop(tmp_path):
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout == "15\n"
     assert not (tmp_path / ".hywpycache").exists()
+
+
+def test_run_reports_friendly_python_runtime_error(tmp_path):
+    script = tmp_path / "broken.py"
+    script.write_text("value = missing_name + 1\n", encoding="utf-8")
+
+    result = _run_cli(tmp_path, "run", str(script))
+
+    assert result.returncode == 1
+    assert "error[E6001]" in result.stderr
+    assert "NameError" in result.stderr
+    assert "missing_name" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert str(tmp_path) not in result.stderr
+
+
+def test_run_dialect_runtime_error_is_friendly_and_cleans_cache(tmp_path):
+    source = tmp_path / "bad_runtime.hywpy"
+    source.write_text(
+        "#include <iostream>\n"
+        "int main() {\n"
+        "    a = 1\n"
+        "    std::cout << a / missing << std::endl;\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, "run", str(source))
+
+    assert result.returncode == 1
+    assert "error[E6001]" in result.stderr
+    assert "NameError" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not (tmp_path / ".hywpycache").exists()

@@ -315,7 +315,7 @@ def _run_process(command: Sequence[str]) -> int:
 def _python_command(script: Path, script_args: Sequence[str]) -> list[str]:
     if getattr(sys, "frozen", False):
         return [sys.executable, "_python", str(script), *script_args]
-    return [sys.executable, str(script), *script_args]
+    return [sys.executable, "-m", "hywpy", "_python", str(script), *script_args]
 
 
 def _run_python_script(script: Path, script_args: Sequence[str]) -> int:
@@ -334,8 +334,22 @@ def _run_python_script(script: Path, script_args: Sequence[str]) -> int:
             return code
         print(code, file=sys.stderr)
         return 1
+    except HywpyError:
+        raise
     except OSError as exc:
         raise HywpyError("E3001", f"无法读取源文件: {script}: {exc}") from exc
+    except KeyboardInterrupt:
+        print("error[E6001]: 程序被中断", file=sys.stderr)
+        return 130
+    except Exception as exc:  # noqa: BLE001 - user script runtime error
+        print(
+            f"error[E6001]: Python 运行时错误: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        print(
+            "  = 提示: 请检查变量名、类型与运行期输入；运行期错误不会输出内部堆栈", file=sys.stderr
+        )
+        return 1
     finally:
         sys.argv = original_argv
         sys.path[:] = original_path
