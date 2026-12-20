@@ -18,7 +18,9 @@ from hywpy.runtime.io import (
     _hywpy_map,
     _hywpy_mod,
     _hywpy_post_inc,
+    _hywpy_post_inc_path,
     _hywpy_pre_inc,
+    _hywpy_pre_inc_path,
     _hywpy_printf,
     _hywpy_set,
     _hywpy_string,
@@ -185,13 +187,31 @@ def test_cpp_char_arithmetic_increment_and_casts() -> None:
     second = _hywpy_char("A")
     assert first - second == 1
     assert int(_hywpy_char("A")) == 65
-    assert str(_hywpy_char("A") + 2) == "C"
-    assert str(_hywpy_char(66)) == "B"
+    assert _hywpy_char("A") + 2 == 67
+    assert 2 + _hywpy_char("A") == 67
+    assert _hywpy_char("C") - 1 == 66
+    assert _hywpy_char("A") + _hywpy_char("B") == 131
+    assert _hywpy_char("A") * 2 == 130
+    assert 2 * _hywpy_char("A") == 130
+    assert first - 1 == 65
+    assert int(_hywpy_char("B")) == 66
     assert _hywpy_char("A") == "A"
     assert _hywpy_char("A") < _hywpy_char("B")
+    assert _hywpy_div(_hywpy_char("G"), 2) == 35
+    assert _hywpy_mod(_hywpy_char("G"), 4) == 3
+    assert _hywpy_char("G") / 2 == 35
     value = _hywpy_char("A")
-    assert str(value + 1) == "B"
-    assert str((value := value + 1) - 1) == "A"
+    assert value + 1 == 66
+    assert isinstance(value, _CppChar)
+    value += 1
+    assert isinstance(value, _CppChar)
+    assert str(value) == "B"
+    value *= 1
+    assert isinstance(value, _CppChar)
+    assert str(value) == "B"
+    value -= 2
+    assert isinstance(value, _CppChar)
+    assert str(value) == "@"
 
     container = ["A"]
     container[0] = _hywpy_char(container[0])
@@ -242,3 +262,19 @@ def test_post_and_pre_increment_helpers_support_lists_and_dicts() -> None:
     mapping = {"a": 5}
     assert _hywpy_post_inc(mapping, "a", -1) == 5
     assert mapping["a"] == 4
+
+
+def test_post_and_pre_increment_path_helpers_handle_nested_containers() -> None:
+    matrix = [[1, 2], [3, 4]]
+    assert _hywpy_post_inc_path(matrix, [0, 1]) == 2
+    assert matrix[0][1] == 3
+    assert _hywpy_pre_inc_path(matrix, [1, 0], -1) == 2
+    assert matrix[1][0] == 2
+
+    chars = [[_CppChar("A")]]
+    old = _hywpy_post_inc_path(chars, [0, 0])
+    assert str(old) == "A"
+    assert str(chars[0][0]) == "B"
+    new = _hywpy_pre_inc_path(chars, [0, 0])
+    assert str(new) == "C"
+    assert str(chars[0][0]) == "C"

@@ -39,7 +39,13 @@ def _hywpy_fmt(item: Any) -> str:
 
 def _hywpy_div(left: Any, right: Any) -> Any:
     """C++ division: integer operands truncate toward zero."""
+    if isinstance(left, _CppChar):
+        left = left._value
+    if isinstance(right, _CppChar):
+        right = right._value
     if isinstance(left, int) and isinstance(right, int):
+        if right == 0:
+            raise ZeroDivisionError("integer division or modulo by zero")
         quotient = abs(left) // abs(right)
         return -quotient if (left < 0) != (right < 0) else quotient
     return left / right
@@ -47,6 +53,10 @@ def _hywpy_div(left: Any, right: Any) -> Any:
 
 def _hywpy_mod(left: Any, right: Any) -> Any:
     """C++ remainder/floor-division helper matching truncating division."""
+    if isinstance(left, _CppChar):
+        left = left._value
+    if isinstance(right, _CppChar):
+        right = right._value
     if isinstance(left, int) and isinstance(right, int):
         return left - _hywpy_div(left, right) * right
     return math.fmod(left, right)
@@ -145,7 +155,7 @@ class _CppChar:
         value = self._as_int(other)
         if value is None:
             return NotImplemented
-        return _CppChar(self._value + value)
+        return self._value + value
 
     def __radd__(self, other: Any) -> Any:
         if isinstance(other, str):
@@ -153,15 +163,13 @@ class _CppChar:
         value = self._as_int(other)
         if value is None:
             return NotImplemented
-        return _CppChar(value + self._value)
+        return value + self._value
 
     def __sub__(self, other: Any) -> Any:
         value = self._as_int(other)
         if value is None:
             return NotImplemented
-        if isinstance(other, (str, _CppChar)):
-            return self._value - value
-        return _CppChar(self._value - value)
+        return self._value - value
 
     def __rsub__(self, other: Any) -> Any:
         if isinstance(other, str):
@@ -171,19 +179,74 @@ class _CppChar:
             return NotImplemented
         return value - self._value
 
+    def __mul__(self, other: Any) -> Any:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return self._value * value
+
+    def __rmul__(self, other: Any) -> Any:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return value * self._value
+
+    def __truediv__(self, other: Any) -> Any:
+        if isinstance(other, _CppChar):
+            other = other._value
+        elif isinstance(other, str):
+            other = ord(other[0]) if other else None
+        if other is None:
+            return NotImplemented
+        return _hywpy_div(self._value, other)
+
+    def __rtruediv__(self, other: Any) -> Any:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return _hywpy_div(value, self._value)
+
+    def __floordiv__(self, other: Any) -> Any:
+        return self.__truediv__(other)
+
+    def __rfloordiv__(self, other: Any) -> Any:
+        return self.__rtruediv__(other)
+
+    def __mod__(self, other: Any) -> Any:
+        if isinstance(other, _CppChar):
+            other = other._value
+        elif isinstance(other, str):
+            other = ord(other[0]) if other else None
+        if other is None:
+            return NotImplemented
+        return _hywpy_mod(self._value, other)
+
+    def __rmod__(self, other: Any) -> Any:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        return _hywpy_mod(value, self._value)
+
     def __iadd__(self, other: Any) -> Any:
-        result = self.__add__(other)
-        if isinstance(result, _CppChar):
-            self._value = result._value
-            return self
-        return result
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        self._value = (self._value + value) & 0xFF
+        return self
 
     def __isub__(self, other: Any) -> Any:
-        result = self.__sub__(other)
-        if isinstance(result, _CppChar):
-            self._value = result._value
-            return self
-        return result
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        self._value = (self._value - value) & 0xFF
+        return self
+
+    def __imul__(self, other: Any) -> Any:
+        value = self._as_int(other)
+        if value is None:
+            return NotImplemented
+        self._value = (self._value * value) & 0xFF
+        return self
 
 
 def _hywpy_char(value: Any = 0) -> _CppChar:
@@ -389,6 +452,26 @@ def _hywpy_post_inc(container: Any, key: Any, delta: int = 1) -> Any:
 def _hywpy_pre_inc(container: Any, key: Any, delta: int = 1) -> Any:
     new = _hywpy_inc_value(container[key], delta)
     container[key] = new
+    return new
+
+
+def _hywpy_post_inc_path(root: Any, keys: list[Any], delta: int = 1) -> Any:
+    parent = root
+    for key in keys[:-1]:
+        parent = parent[key]
+    last = keys[-1]
+    old = parent[last]
+    parent[last] = _hywpy_inc_value(old, delta)
+    return old
+
+
+def _hywpy_pre_inc_path(root: Any, keys: list[Any], delta: int = 1) -> Any:
+    parent = root
+    for key in keys[:-1]:
+        parent = parent[key]
+    last = keys[-1]
+    new = _hywpy_inc_value(parent[last], delta)
+    parent[last] = new
     return new
 
 
