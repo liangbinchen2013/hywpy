@@ -1,6 +1,7 @@
 """hywpy frontend: lexing, parsing, AST nodes and source splitting."""
 
 from hywpy.frontend.ast_nodes import EmbedBlock, HostCode, Module, ModuleItem
+from hywpy.frontend.cpp_transpile import CppToken, tokenize_cpp, transpile_cpp_host
 from hywpy.frontend.inline_python import (
     InlineExtraction,
     InlinePythonFunction,
@@ -20,6 +21,7 @@ from hywpy.frontend.parser import parse, parse_file
 from hywpy.frontend.splitter import HostFragment, SplitResult, split
 
 __all__ = [
+    "CppToken",
     "EmbedBlock",
     "HostBindings",
     "HostCode",
@@ -40,4 +42,6 @@ __all__ = [
     "parse",
     "parse_file",
     "split",
+    "tokenize_cpp",
+    "transpile_cpp_host",
 ]
