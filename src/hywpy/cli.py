@@ -382,6 +382,8 @@ def _looks_like_cpp_host(source: Path) -> bool:
         return True
     if _CPP_BLOCK_RE.search(text) is not None:
         return False
+    if _BRACED_DEF_RE.search(text) is not None:
+        return True
     masked = _mask_noncode(text)
     score = 0
     if _CPP_MAIN_RE.search(masked) is not None:
@@ -402,8 +404,8 @@ def _looks_like_python_dialect(source: Path) -> bool:
 
     Standard C++ (including OI code with pointers, STL, classes and templates)
     is compiled natively by g++. Sources using inline/braced Python ``def``,
-    explicit ``python`` blocks, Python lists/methods, or semicolonless Python
-    style statements are transpiled to Python instead.
+    explicit ``python`` blocks, Python lists/control flow, or semicolonless
+    Python-style statements are transpiled to Python instead.
     """
     try:
         text = source.read_text(encoding="utf-8-sig")
@@ -426,40 +428,94 @@ def _looks_like_python_dialect(source: Path) -> bool:
         return True
     if _PY_LITERAL_RE.search(masked) is not None:
         return True
+    if source.suffix.lower() == ".hywpy" and _CPP_MAIN_RE.search(masked) is None:
+        return True
 
-    lines = masked.splitlines()
-    significant = [line.strip() for line in lines if line.strip()]
-    terminators = (";", "{", "}", ":")
-    trailing_ops = ("(", "[", ",", "=", "+", "-", "*", "/", "%", "<", ">", "&", "|", "?", ":", ".")
-    leading_ops = (
-        "<<",
-        ">>",
-        "{",
-        "}",
-        ")",
-        "]",
+    from hywpy.frontend import tokenize_cpp
+
+    tokens = tokenize_cpp(text)
+    if not tokens:
+        return False
+    by_line: list[list] = []
+    current_line = None
+    for token in tokens:
+        if token.line != current_line:
+            by_line.append([token])
+            current_line = token.line
+        else:
+            by_line[-1].append(token)
+    terminators = {";", "{", "}", ":"}
+    trailing_ops = {
+        "(",
+        "[",
         ",",
-        ".",
-        "->",
-        "?",
-        ":",
+        "=",
         "+",
         "-",
         "*",
         "/",
         "%",
-        "=",
         "<",
         ">",
         "&",
         "|",
+        "?",
+        ":",
+        ".",
+        "<<",
+        ">>",
         "&&",
         "||",
-    )
-    for index, current in enumerate(significant):
-        if current.endswith(terminators) or current.endswith(trailing_ops):
+        "->",
+        "::",
+        "!",
+    }
+    leading_ops = {
+        "(",
+        "[",
+        ")",
+        "]",
+        ",",
+        "=",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "<",
+        ">",
+        "&",
+        "|",
+        "?",
+        ":",
+        ".",
+        "<<",
+        ">>",
+        "&&",
+        "||",
+        "->",
+        "::",
+        ";",
+    }
+    structural = {"namespace", "struct", "class", "enum", "union"}
+    for index, line_tokens in enumerate(by_line):
+        last = line_tokens[-1]
+        next_token = by_line[index + 1][0] if index + 1 < len(by_line) else None
+        if last.text in terminators:
             continue
-        if index + 1 < len(significant) and significant[index + 1].startswith(leading_ops):
+        if last.text in trailing_ops:
+            if next_token is not None and next_token.text != "}":
+                continue
+            return True
+        if next_token is None:
+            return True
+        if next_token.text in leading_ops:
+            continue
+        if next_token.text == "{" and (
+            last.text == ")"
+            or last.text in {"else", "do", "try", "finally"}
+            or line_tokens[0].text in structural
+        ):
             continue
         return True
     return False
