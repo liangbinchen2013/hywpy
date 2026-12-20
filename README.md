@@ -139,7 +139,8 @@ print(sort_desc(data))  # [5, 4, 3, 1, 1]
 
 | C++ 类型 | Python 类型 |
 |---|---|
-| `int` / `long` / `long long` 等整数类型 | `int` |
+| `int` / `long` / `long long` / `size_t` 等整数类型，以及 `char` | `int`（`char` 为 `str`） |
+| `const char*`（参数与返回值） | `str` |
 | `float` / `double` | `float` |
 | `bool` | `bool` |
 | `std::string` | `str` |
@@ -151,7 +152,7 @@ print(sort_desc(data))  # [5, 4, 3, 1, 1]
 - 参数支持按值以及 `const T` / `const T&`；返回值支持按值或 `void`。
 - 指针、非 const 引用、右值引用、自定义类等暂不支持自动导出，会提示手动编写 pybind11 绑定。
 - `main` 函数不会导出；同名导出（含重载）与默认参数会报 `E4003`。
-- 顶层函数声明会生成绑定，`namespace` 内函数也可识别并限定导出。
+- 顶层函数声明会生成绑定，`namespace` 内函数同时以子模块（如 `ns.mul(...)`）和顶层扁平别名导出；`const char*` 与 `char` 边界会自动生成安全的适配 lambda。
 
 ### 编译期 `$var` 插值
 
@@ -297,36 +298,40 @@ print(add(3, 5))
 
 ### 变量、表达式与运算符
 
-- `a = 0` 定义 Python 变量；C++ 声明 `int a = 0;`、`double rate = 2.5;`、`bool ok = true;`、`std::string s = "hi";`、`std::vector<int> v = {1, 2, 3};` 会去掉类型并保留初值。
-- 无初值声明按类型给出默认值：整数 → `0`，浮点 → `0.0`，`bool` → `False`，字符串 → `""`，`vector`/`deque` → `[]`，`map`/`set` → `{}`。
+- `a = 0` 定义 Python 变量；C++ 声明 `int a = 0;`、`long long big = 100`、`char ch = 'A'`、`double rate = 2.5;`、`bool ok = true;`、`std::string s = "hi";`、`std::vector<int> v = {1, 2, 3};` 会去掉类型并保留初值；支持同一条声明中的多个变量（如 `int a = 1, b = 2;`）。
+- 无初值声明按类型给出默认值：整数 → `0`，浮点 → `0.0`，`bool` → `False`，字符串 → `""`，`vector`/`deque` → `[]`，`map`/`set` → `{}`；`std::vector<int> a(5)` / `b(4, 7)` 与嵌套 `{{1, 2}, {3, 4}}` 初始化同样可用。
 - 语句结尾分号可写可不写；支持 Python 字面量与表达式（`arr = []`、`tree = [0] * (4 * n)`、`arr.append(x)`）。
-- `a++` / `++a` / `a--` / `--a` 作为语句转成 `+=` / `-=`；作为表达式（如 `std::cout << a++`）使用海象运算符保持先取值后自增语义。
-- 表达式中的 `//`（如 `mid = (l + r) // 2`）识别为 Python floor 除法；独立行、语句末尾或控制语句头部的 `//` 仍作为 C++ 注释忽略。
-- `true` / `false` / `nullptr` / `NULL` → `True` / `False` / `None`；`&&` / `||` / `!` → `and` / `or` / `not`；三元 `cond ? a : b` → `(a if cond else b)`。
+- STL 方言控件：`vector` 支持 `push_back` / `pop_back` / `size` / `empty` / `front` / `back`，`set` 支持确定性有序遍历、`insert` / `count` / `size`，`map` 缺失键默认值为 `0`、遍历按键排序并支持 `count`；`std::sort(v.begin(), v.end())`、`std::swap(a, b)`、`std::max` / `std::min` / `std::abs`、`s.substr(start[, len])`、`s.empty()`、`s.find(...)`、`printf(...)` 均可使用。
+- `a++` / `++a` / `a--` / `--a` 作为语句转成 `+=` / `-=`；支持数组/容器下标左值（如 `arr[0]++`、`++arr[1]`）；作为表达式（如 `std::cout << a++`）使用海象运算符保持先取值后自增语义。
+- 整数 `/`、`%`、`/=`、`%=` 按 C++ 语义向零截断（`-7 / 2 == -3`、`-7 % 2 == -1`），浮点运算保持正常除法；表达式中的 `//`（如 `mid = (l + r) // 2`）仍识别为 Python floor 除法，独立行/末尾的 `//` 是注释。
+- `true` / `false` / `nullptr` / `NULL` → `True` / `False` / `None`；`&&` / `||` / `!` → `and` / `or` / `not`；三元 `cond ? a : b`（可嵌套）→ 条件表达式；支持 C 风格数值/字符转换（如 `(int)c.size()`）。
 - `std::string(...)` / `std::to_string(...)` → `str(...)`；`v.size()` / `s.length()` → `len(...)`；`std::vector<int>{...}` → Python 列表。
 - `py::call("名称", args...).cast<T>()` → `名称(args...)`（兼容早期 `python` 块示例写法）。
 
 ### 输入输出
 
-- `std::cout << x << " " << y << std::endl;`（或 `cout`）转成 `print(...)`：多个 `<<` 项用 `sep=""` 连接，`endl` 换行；没有 `endl` 时使用 `end=""` 保持 C++ 不换行行为。`endl` 在链中间时拆分输出；`flush` / `ends` 被忽略。
-- `std::cin >> a >> b;`（或 `cin`）转成 `hywpy.runtime.cin` 读取，按变量类型选择 `read_int()` / `read_float()` / `read_bool()` / `read_token()`。
+- `std::cout << x << " " << y << std::endl;`（或 `cout`）转成 `print(...)`：多个 `<<` 项用 `sep=""` 连接，`endl` 换行；没有 `endl` 时使用 `end=""` 保持 C++ 不换行行为。`bool` 输出 `1`/`0`，整数值的浮点输出不带 `.0`（如 `3.0` → `3`），与 C++ `ostream` 默认格式一致；`endl` 在链中间时拆分输出；`flush` / `ends` 被忽略。
+- `std::cin >> a >> b;`（或 `cin`）转成 `hywpy.runtime.cin` 读取，按变量类型选择 `read_int()` / `read_float()` / `read_bool()` / `read_token()`；`bool` 输入支持 `true` / `false` / `1` / `0`。
 
 ### 控制流
 
 - C++ 风格：`if (...) { ... } else if (...) { ... } else { ... }`、`while (...) { ... }`、`for (int i = 0; i < n; i++) { ... }`、范围 `for (auto x : values) { ... }`、`break` / `continue`；支持单语句体（不写大括号）。
 - Python 冒号缩进风格：`for i in range(1, a):`、`if 条件:` / `elif 条件:` / `else:`、`while 条件:`，可互相嵌套，也支持单行套件 `if score > 20: score += 1`。
-- 简单 `for` 头部会转成 Python `range(...)`；复杂条件会退化为 `while` + 初始化/步进语句。`do...while` 暂不支持（报 `E1003`）。
+- 简单 `for` 头部会转成 Python `range(...)`（支持多变量初始化与多步进，如 `for (int i = 0, j = 3; i < j; i++, j--)`、步长为 2、双精度浮点循环）；复杂条件（如 `i < (n + 1) / 2`）会退化为 `while` + 初始化/步进语句。`do...while` 暂不支持（报 `E1003`）。
+- `switch`、`struct`、`class`、`template` 等仅面向原生 C++ 的构造在方言中会报到清晰的 `E1003`，提示改用标准 C++ 写法（自动原生编译）。
 
 ### 函数
 
-- `main(...)` 展开为 Python 顶层代码；`main(int argc, char** argv)` 自动注入 `argc = len(sys.argv)` 与 `argv = sys.argv`。
-- 其他 `返回类型 名称(参数) { ... }` 与 `def 名称(参数) { ... }` 转成 Python `def`（忽略 C++ 类型、保留默认参数值），支持 `return` 与 `void` 函数。
+- `main(...)` 展开为 Python 顶层代码；`main(int argc, char** argv)` 自动注入 `argc = len(sys.argv)` 与 `argv = sys.argv`，其中 `argv[0]` 指向原始 `.hywpy` / `.cpp` 源文件路径。
+- 其他 `返回类型 名称(参数) { ... }`、`返回类型 名称(参数):` 缩进函数体与 `def 名称(参数) { ... }` 转成 Python `def`（忽略 C++ 类型、保留默认参数值），支持 `return` 与 `void` 函数。
+- 函数定义即使写在 `main` 之后也会自动提升到调用之前；方言函数修改顶层变量时会生成 `global`，但带类型声明的函数局部变量（如 `void shadow(){ int counter = 100; ... }`）不会被误判为全局。
 
 ### 插值与诊断
 
-- 显式 `python '''...'''` 块支持 C++ 宿主顶层字面量声明的 `$var` 插值（`E2001` / `E2002`）；当前内联 `def` 暂不支持 `$var` 插值。
+- 显式 `python '''...'''` 块支持 C++ 宿主顶层字面量声明的 `$var` 插值（`E2001` / `E2002`），既支持带类型的 `const int N = 10;`，也支持顶层无类型字面量赋值 `K = 3`；内联 `def`（`def f(x) { ... }` 或 `def f(x): ...`）同样支持 `$var` 字面量插值。
 - `#include`、`#define` 等预处理行与 `using namespace std;` 被忽略；C++ 注释被丢弃。
 - 转译无法处理的写法报 `E1003`（带原始行列、源码片段与插入符）；转译结果与 Python 代码块的语法错误报 `E1002` 并映射回原文件行号。
+- 运行期 Python 异常（`NameError` / `TypeError` / `IndexError` 等）由 CLI 统一格式化为 `error[E6001]` 诊断，不输出内部堆栈或 `.hywpycache` 路径；`hywpy compile` 生成的嵌入可执行文件同样输出 `E6001`。
 
 ---
 
@@ -469,6 +474,7 @@ error[E4001]: 不支持的跨语言类型 'int*'（函数 'get' 的返回类型�
 | `E4003` | 重复导出函数名 / 不支持重载自动绑定 / 默认参数 |
 | `E5001` | g++ 编译失败（Python 宿主绑定扩展、纯 C++ / 原生 C++ 宿主，以及库内保留的原生嵌入路径） |
 | `E5002` | 找不到或无法启动 C++ 编译器 / 内置工具链解压失败 |
+| `E6001` | 程序运行期错误（Python 异常、用户中断等；输出类型与消息，不输出内部堆栈） |
 
 ---
 
@@ -551,8 +557,8 @@ python -m build
 powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 ```
 
-- 当前共 **422 个测试**通过，整体行覆盖率约 **90%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
-- 测试覆盖前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量、自增自减、控制流、Python 冒号块、函数、顶层 global、输入输出、错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器、标准 C++ / OI 原生编译（STL、指针、结构体、`bits/stdc++.h`）、`compile` 生成独立可执行文件与便携 Python 运行时、`run` 清理缓存、冻结运行时引导、内置 g++ 工具链解压缓存、缓存命中与端到端 CLI 子进程测试。
+- 当前共 **461 个测试**通过，整体行覆盖率约 **89%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
+- 测试覆盖前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量、长整型/字符类型、自增自减、下标左值、嵌套三元、STL 容器/算法与字符串辅助、整数截断除模、控制流、Python 冒号块、函数、函数提升、局部/全局作用域、输入输出格式化、错误行号映射）、类型编组（`const char*`、`char`、`size_t` 等）、绑定生成（命名空间子模块与适配 lambda）、g++ 真实编译导入扩展、原生嵌入生成器、标准 C++ / OI 原生编译（STL、指针、结构体、`bits/stdc++.h`）、`compile` 生成独立可执行文件与便携 Python 运行时、`run` 清理缓存与友好运行期错误、冻结运行时引导、内置 g++ 工具链解压缓存、缓存命中与端到端 CLI 子进程测试。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 负责精简并压缩工具链）。
 - 提交约定：小步原子提交，每个提交自洽并通过测试，新功能附带测试，使用 Conventional Commits（如 `feat(cli): ...`、`fix(frontend): ...`、`build: ...`、`docs: ...`）。
 
@@ -563,7 +569,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 **已知限制**
 
 - Python 风格 C++ 方言是为脚本式混合写法提供的转译子集，不追求完整 C++ 语义：类、模板、Lambda、指针算术、运算符重载、`switch` 等请直接使用标准 C++ 写法（会自动走原生 g++ 编译）。
-- 内联 Python `def` 暂不支持 `$var` 插值；需要插值时请放入显式 `python '''...'''` 块。
+- 内联 Python `def` / 显式 `python` 块已支持 `$var` 字面量插值；仅顶层的字面量赋值可用于插值（非常量表达式会报 `E2002`）。
 - `hywpy compile` 仅支持标准 C++ / 纯 C++ 与 Python 风格 C++ 宿主，不支持 Python 宿主模块（报 `E3005`）。
 - `hywpy.exe` 当前面向 Windows x64、CPython 3.13 与 MSYS2 UCRT64 g++ 16.1.0；内置工具链包含 C++ 标准库与 Windows 系统 API 导入库，不包含第三方 C++ 库。
 - `[bridge]` 的 GIL / 异常策略字段已可解析，尚未接入生成代码。
