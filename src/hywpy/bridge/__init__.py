@@ -22,6 +22,7 @@ from hywpy.bridge.marshalling import (
     validate_param_type,
     validate_return_type,
 )
+from hywpy.bridge.script_embed_gen import ScriptEmbedResult, generate_script_executable
 
 __all__ = [
     "DEFAULT_MODULE_NAME",
@@ -33,8 +34,10 @@ __all__ = [
     "FunctionDecl",
     "MarshallingRule",
     "Param",
+    "ScriptEmbedResult",
     "generate_bindings",
     "generate_embedded_executable",
+    "generate_script_executable",
     "normalize_cpp_type",
     "python_type_of",
     "render_template",
