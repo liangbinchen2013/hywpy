@@ -37,7 +37,7 @@ from hywpy.config import (
     resolve_host,
 )
 from hywpy.errors import HywpyError
-from hywpy.frontend import has_inline_python_defs
+from hywpy.frontend import has_inline_python_defs, tokenize_cpp
 
 _PYTHON_BLOCK_RE = re.compile(r"(?m)^[ \t]*python[ \t]+(?:'''|\"\"\")")
 _CPP_BLOCK_RE = re.compile(r"(?m)^[ \t]*cpp[ \t]+(?:'''|\"\"\")")
@@ -399,6 +399,12 @@ def _looks_like_cpp_host(source: Path) -> bool:
     if _BRACED_DEF_RE.search(text) is not None:
         return True
     masked = _mask_noncode(text)
+    if source.suffix.lower() == ".hywpy" and (not text.strip() or not tokenize_cpp(text)):
+        # Empty files and files containing only preprocessing directives have
+        # no Python-host statements either; treat them as C++ hosts so the
+        # transpiler reports the missing ``main()`` instead of exiting silently.
+        if not text.strip() or _CPP_PREPROCESSOR_RE.search(text) is not None:
+            return True
     score = 0
     if _CPP_MAIN_RE.search(masked) is not None:
         score += 2
@@ -444,8 +450,6 @@ def _looks_like_python_dialect(source: Path) -> bool:
         return True
     if source.suffix.lower() == ".hywpy" and _CPP_MAIN_RE.search(masked) is None:
         return True
-
-    from hywpy.frontend import tokenize_cpp
 
     tokens = tokenize_cpp(text)
     if not tokens:

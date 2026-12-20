@@ -1030,3 +1030,45 @@ def test_run_dialect_runtime_error_is_friendly_and_cleans_cache(tmp_path):
     assert "NameError" in result.stderr
     assert "Traceback" not in result.stderr
     assert not (tmp_path / ".hywpycache").exists()
+
+
+def test_empty_or_include_only_unpinned_hywpy_reports_missing_main(tmp_path, capsys):
+    for name, content in (
+        ("empty.hywpy", ""),
+        ("only_include.hywpy", "#include <iostream>\n"),
+    ):
+        source = tmp_path / name
+        source.write_text(content, encoding="utf-8")
+
+        assert main(["check", str(source)]) == 1
+        err = capsys.readouterr().err
+        assert "error[E1003]" in err
+        assert "缺少 main()" in err
+
+        result = _run_cli(tmp_path, "run", str(source))
+        assert result.returncode == 1
+        assert "error[E1003]" in result.stderr
+        assert "缺少 main()" in result.stderr
+
+
+def test_unmatched_parenthesis_diagnostic_distinguishes_bracket_types(tmp_path):
+    source = tmp_path / "bad_paren.hywpy"
+    source.write_text(
+        "#include <iostream>\n"
+        "int main() {\n"
+        "    a = 1\n"
+        "    if (a > 0) {\n"
+        "        b = (1 +\n"
+        "    }\n"
+        "    std::cout << a << std::endl\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, "check", str(source))
+
+    assert result.returncode == 1
+    assert "error[E1003]" in result.stderr
+    assert "圆括号 '(' 未闭合" in result.stderr
+    assert "遇到 '}'" in result.stderr
+    assert "bad_paren.hywpy:5:13" in result.stderr
