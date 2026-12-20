@@ -726,3 +726,71 @@ def test_transpile_functions_keep_parameters_and_locals_local() -> None:
     assert "global value" not in generated.source
     assert "global local" not in generated.source
     assert _execute(generated) == "6:10\n"
+
+
+def test_transpile_python_colon_for_loop_with_cpp_builtins() -> None:
+    generated = _transpile(
+        "#include <bits/stdc++.h>\n"
+        "using namespace std;\n"
+        "int main(){\n"
+        "    a = 15\n"
+        "    int sum = 0;\n"
+        "    cin >> a;\n"
+        "    for i in range(1,a):\n"
+        "        sum += i;\n"
+        "    cout << sum << '\\n';\n"
+        "}\n"
+    )
+
+    assert "for i in range" in generated.source
+    assert "    sum += i" in generated.source
+    assert _execute(generated, stdin="6\n") == "15\n"
+
+
+def test_transpile_python_colon_if_elif_else_while_and_one_line_suite() -> None:
+    generated = _transpile(
+        "#include <iostream>\n"
+        "int main() {\n"
+        "    int score = 0;\n"
+        "    for i in range(1, 5):\n"
+        "        if i % 2 == 0:\n"
+        "            score += i\n"
+        "        elif i == 3:\n"
+        "            score += 10\n"
+        "        else:\n"
+        "            score += 1\n"
+        "    int x = 3;\n"
+        "    while x > 0:\n"
+        "        score += x;\n"
+        "        x -= 1\n"
+        "    if score > 20: score += 1\n"
+        "    std::cout << score << std::endl;\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    assert "if i % 2 == 0:" in generated.source
+    assert "elif i == 3:" in generated.source
+    assert "while x > 0:" in generated.source
+    assert _execute(generated) == "24\n"
+
+
+def test_transpile_python_colon_header_nested_inside_braced_cpp_block() -> None:
+    generated = _transpile(
+        "#include <iostream>\n"
+        "int main() {\n"
+        "    total = 0;\n"
+        "    for (int i = 0; i < 3; i++) {\n"
+        "        for j in range(1, i + 2):\n"
+        "            if (j % 2 == 0) {\n"
+        "                total += j;\n"
+        "            } else:\n"
+        "                total += 1;\n"
+        "    }\n"
+        "    std::cout << total << std::endl;\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    # i=0 adds 1; i=1 adds 1 + 2; i=2 adds 1 + 2 + 1 => 8
+    assert _execute(generated) == "8\n"

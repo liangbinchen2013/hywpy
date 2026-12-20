@@ -962,3 +962,36 @@ def test_run_dialect_function_updates_top_level_variable(tmp_path):
     assert result.returncode == 0, result.stderr
     assert result.stdout == "1->2:1 2->3:2 done"
     assert not (tmp_path / ".hywpycache").exists()
+
+
+@requires_gpp
+def test_run_dialect_python_colon_for_loop(tmp_path):
+    source = tmp_path / "loop.hywpy"
+    source.write_text(
+        "#include <bits/stdc++.h>\n"
+        "using namespace std;\n"
+        "int main(){\n"
+        "    a = 15\n"
+        "    int sum = 0;\n"
+        "    cin >> a;\n"
+        "    for i in range(1,a):\n"
+        "        sum += i;\n"
+        "    cout << sum << '\\n';\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "hywpy", "run", str(source)],
+        input="6\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "15\n"
+    assert not (tmp_path / ".hywpycache").exists()

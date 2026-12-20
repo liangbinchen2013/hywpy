@@ -781,29 +781,135 @@ class _Transpiler:
 
     def _parse_if(self, indent: int, *, in_function: bool) -> None:
         keyword = self._advance()
+        if self._peek() is not None and self._peek().text != "(":
+            self._parse_python_if(indent, keyword, in_function=in_function)
+            return
         condition = self._translate_expr(self._collect_parens(keyword))
         self._emit(f"if {condition}:", keyword.line, indent)
         self._parse_body(indent + 1, in_function=in_function)
         while self._peek() is not None and self._peek().text == "else":
             else_token = self._advance()
-            if self._peek() is not None and self._peek().text == "if":
+            next_token = self._peek()
+            if next_token is not None and next_token.text == "if":
                 if_token = self._advance()
+                if self._peek() is not None and self._peek().text != "(":
+                    condition_tokens = self._collect_python_header(if_token)
+                    self._emit(
+                        f"elif {self._translate_expr(condition_tokens)}:",
+                        if_token.line,
+                        indent,
+                    )
+                    self._parse_python_block(
+                        indent + 1,
+                        header_token=if_token,
+                        in_function=in_function,
+                    )
+                    continue
                 elif_condition = self._translate_expr(self._collect_parens(if_token))
                 self._emit(f"elif {elif_condition}:", if_token.line, indent)
                 self._parse_body(indent + 1, in_function=in_function)
+            elif next_token is not None and next_token.text == ":":
+                self._advance()
+                self._emit("else:", else_token.line, indent)
+                self._parse_python_block(
+                    indent + 1,
+                    header_token=else_token,
+                    in_function=in_function,
+                )
+                break
             else:
                 self._emit("else:", else_token.line, indent)
                 self._parse_body(indent + 1, in_function=in_function)
                 break
 
+    def _parse_python_if(
+        self,
+        indent: int,
+        keyword: CppToken,
+        *,
+        in_function: bool,
+    ) -> None:
+        condition = self._translate_expr(self._collect_python_header(keyword))
+        self._emit(f"if {condition}:", keyword.line, indent)
+        self._parse_python_block(indent + 1, header_token=keyword, in_function=in_function)
+        while self._peek() is not None and self._peek().text in {"elif", "else"}:
+            branch = self._advance()
+            if branch.text == "elif":
+                condition_tokens = self._collect_python_header(branch)
+                self._emit(
+                    f"elif {self._translate_expr(condition_tokens)}:",
+                    branch.line,
+                    indent,
+                )
+                self._parse_python_block(
+                    indent + 1,
+                    header_token=branch,
+                    in_function=in_function,
+                )
+                continue
+            if self._peek() is not None and self._peek().text == ":":
+                self._advance()
+                self._emit("else:", branch.line, indent)
+                self._parse_python_block(
+                    indent + 1,
+                    header_token=branch,
+                    in_function=in_function,
+                )
+                break
+            if self._peek() is not None and self._peek().text == "if":
+                if_token = self._advance()
+                if self._peek() is not None and self._peek().text == "(":
+                    else_condition = self._translate_expr(self._collect_parens(if_token))
+                    self._emit(f"elif {else_condition}:", if_token.line, indent)
+                    self._parse_body(indent + 1, in_function=in_function)
+                    continue
+                self._pos -= 1
+            raise self._error(branch, "else 缺少 ':' 或 '{'", hint="Python 风格 else 请写成 else:")
+
     def _parse_while(self, indent: int, *, in_function: bool) -> None:
         keyword = self._advance()
+        if self._peek() is not None and self._peek().text != "(":
+            condition = self._translate_expr(self._collect_python_header(keyword))
+            self._emit(f"while {condition}:", keyword.line, indent)
+            self._parse_python_block(
+                indent + 1,
+                header_token=keyword,
+                in_function=in_function,
+            )
+            return
         condition = self._translate_expr(self._collect_parens(keyword))
         self._emit(f"while {condition}:", keyword.line, indent)
         self._parse_body(indent + 1, in_function=in_function)
 
     def _parse_for(self, indent: int, *, in_function: bool) -> None:
         keyword = self._advance()
+        if self._peek() is None or self._peek().text != "(":
+            header = self._collect_python_header(keyword)
+            depth = 0
+            in_index: int | None = None
+            for index, token in enumerate(header):
+                if token.text in {"(", "[", "{"}:
+                    depth += 1
+                elif token.text in {")", "]", "}"}:
+                    depth = max(0, depth - 1)
+                elif depth == 0 and token.text == "in":
+                    in_index = index
+                    break
+            if in_index is None or in_index == 0 or in_index == len(header) - 1:
+                raise self._error(
+                    keyword,
+                    "无法识别的 Python for 循环头部",
+                    hint="Python 风格请写成 for 变量 in 可迭代对象:",
+                )
+            target = self._translate_expr(header[:in_index])
+            iterable = self._translate_expr(header[in_index + 1 :])
+            self._emit(f"for {target} in {iterable}:", keyword.line, indent)
+            self._parse_python_block(
+                indent + 1,
+                header_token=keyword,
+                in_function=in_function,
+            )
+            return
         header = self._collect_parens(keyword)
         colon_parts = _split_top_level(header, ":")
         if len(colon_parts) == 2:
@@ -837,6 +943,96 @@ class _Transpiler:
         step_lines = self._translate_simple_tokens(step, in_function=in_function)
         for line in step_lines:
             self._emit(line, keyword.line, indent + 1)
+
+    def _collect_python_header(self, owner: CppToken) -> list[CppToken]:
+        tokens: list[CppToken] = []
+        depth = 0
+        questions = 0
+        while not self._at_end():
+            token = self._advance()
+            text = token.text
+            if text in {"(", "[", "{"}:
+                depth += 1
+            elif text in {")", "]", "}"}:
+                if depth == 0:
+                    raise self._error(
+                        owner,
+                        f"'{owner.text}' 后缺少 '(' 或 ':'",
+                        hint="C++ 风格请使用括号，Python 风格请使用冒号并缩进代码块",
+                    )
+                depth -= 1
+            elif depth == 0 and text == "?":
+                questions += 1
+            elif depth == 0 and text == ":":
+                if questions > 0:
+                    questions -= 1
+                else:
+                    return tokens
+            tokens.append(token)
+        raise self._error(
+            owner,
+            f"'{owner.text}' 后缺少 '(' 或 ':'",
+            hint=(
+                "C++ 风格请写成 if (...) / while (...) / for (...；"
+                "Python 风格请写成 if 条件: / while 条件: / for 变量 in 对象:"
+            ),
+        )
+
+    def _parse_python_block(
+        self,
+        indent: int,
+        *,
+        header_token: CppToken,
+        in_function: bool,
+    ) -> None:
+        token = self._peek()
+        if token is None:
+            self._emit("pass", header_token.line, indent)
+            return
+        if token.text == "{":
+            opening = self._advance()
+            produced = self._parse_braced_content(opening, indent, in_function=in_function)
+            if not produced:
+                self._emit("pass", opening.line, indent)
+            return
+        if token.line == header_token.line:
+            before = len(self._out)
+            while (
+                not self._at_end()
+                and self._peek().line == header_token.line
+                and self._peek().text != "}"
+            ):
+                if self._peek().text == ";":
+                    self._advance()
+                    continue
+                pos_before = self._pos
+                count_before = len(self._out)
+                self._parse_statement(indent, in_function=in_function)
+                if self._pos == pos_before and len(self._out) == count_before:
+                    self._advance()
+            if len(self._out) == before:
+                self._emit("pass", header_token.line, indent)
+            return
+        if token.line < header_token.line or token.column <= header_token.column:
+            self._emit("pass", header_token.line, indent)
+            return
+        before = len(self._out)
+        while not self._at_end():
+            current = self._peek()
+            if current.line <= header_token.line or current.text == "}":
+                break
+            if current.column <= header_token.column:
+                break
+            if current.text == ";":
+                self._advance()
+                continue
+            pos_before = self._pos
+            count_before = len(self._out)
+            self._parse_statement(indent, in_function=in_function)
+            if self._pos == pos_before and len(self._out) == count_before:
+                self._advance()
+        if len(self._out) == before:
+            self._emit("pass", header_token.line, indent)
 
     def _try_range_for(
         self,
