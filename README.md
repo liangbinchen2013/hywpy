@@ -7,15 +7,15 @@ hywpy 是把 **g++ 与 Python 缝合在一起**的混合编程工具链：在 `.
 - C++ 调用 Python（v0.2 转译方案）：C++ 宿主代码（`--host cpp`）被转译为 Python 源码后由 Python 执行，支持内联 Python `def`、`python '''...'''` 块、`a = 0` 变量、`a++` / `a--`、`std::cout` / `std::cin`、控制流与函数
 - 纯 Python `.py` 与纯 C++ `.cpp` 源文件同样可以直接 `check` / `build` / `run`
 - 详细的 rustc 风格中文诊断（错误码、文件行列、源码片段、插入符、修复提示）
-- 可通过 PyInstaller 打包为单文件独立可执行程序 `hywpy.exe`（内置完整 CPython 标准库、扩展模块与运行依赖，目标电脑无需安装 Python）
+- 可通过 PyInstaller 打包为单文件独立可执行程序 `hywpy.exe`（内置完整 CPython 标准库、扩展模块、运行依赖与 g++ 工具链，目标电脑无需安装 Python 或 g++）
 
 > 当前版本 `0.2.0` 已支持 Python 宿主、C++ 宿主（C++ → Python 转译）、纯 Python 与纯 C++ 模式，并附带 `hywpy.exe` 打包脚本。
 > 仍在路线图中的特性见文末，完整设计见 [docs/technical-design.md](docs/technical-design.md)（该草案中的原生 `pybind11::embed` C++ 宿主方案已在 v0.2 改为转译执行，见下文）。
 
 ## 环境要求
 
-- 直接使用 `dist\hywpy.exe`：目标电脑**不需要安装 Python**；只有编译 Python 宿主的 `cpp '''...'''` 扩展或纯 C++ 程序时才需要 `g++`
-- 从源码安装 / 开发：Python 3.10+、g++（支持 C++17，能编译 Python 扩展；Windows 推荐 MSYS2 UCRT64 g++ 搭配官方 MSVC Python）、Git
+- 直接使用 `dist\hywpy.exe`：目标电脑为 Windows x64，**不需要安装 Python，也不需要安装 g++ 或 MSYS2**；`hywpy.exe` 自带完整 Python 标准库与 g++ 工具链
+- 从源码安装 / 开发：Python 3.10+、g++（MSYS2 UCRT64 的 g++ 16.x，用于测试以及重新打包时把工具链一并打入 `hywpy.exe`）、Git
 
 ## 安装
 
@@ -215,18 +215,29 @@ hywpy run [--host cpp|python|mixed] <file> [args...]
 powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 ```
 
-产物为 `dist\hywpy.exe`（PyInstaller 单文件控制台程序，当前约 28 MB，内置完整 Python 运行时）。脚本以 `packaging/hywpy_entry.py` 为入口，并打包：
+产物为 `dist\hywpy.exe`（PyInstaller 单文件控制台程序，当前约 73 MB，内置完整 Python 运行时与 g++ 工具链）。脚本以 `packaging/hywpy_entry.py` 为入口，并打包：
 
-- **完整 CPython 3.13 标准库**：`Lib/`（全部标准库 `.py`，排除系统 Python 的 `site-packages` 和 `test` 测试目录）、`DLLs/` 扩展模块（`_sqlite3`、`_ssl`、`_decimal`、`_tkinter`、`_ctypes`、`_lzma`、`_bz2`、`_socket` 等及其依赖 DLL）与 `tcl/`（Tcl/Tk 8.6 数据）。启动时由 `hywpy.frozen.configure_frozen_runtime()` 把 `Lib/`、`DLLs/` 加入 `sys.path` 与 DLL 搜索目录，并设置 `TCL_LIBRARY` / `TK_LIBRARY`；已提前从 PYZ 加载的标准库包（如 `logging`、`email`）也会被重定向到完整 `Lib`，因此用户脚本可以 `import sqlite3`、`ssl`、`tkinter`、`logging.handlers`、`email.mime.text`、`unittest.mock`、`asyncio` 等全部标准库模块。
+- **完整 CPython 3.13 标准库**：`python_lib.zip`（全部标准库 `.py`，排除系统 Python 的 `site-packages` 和 `test` 测试目录）、`DLLs/` 扩展模块（`_sqlite3`、`_ssl`、`_decimal`、`_tkinter`、`_ctypes`、`_lzma`、`_bz2`、`_socket` 等及其依赖 DLL）、`tcl.zip`（Tcl/Tk 8.6 数据）。
+- **完整 MSYS2 UCRT64 g++ 16.1.0 工具链**：`toolchain/toolchain.zip`（约 46 MB 压缩），内含 `g++.exe`、`cc1plus.exe`、`collect2.exe`、`as.exe`、`ld.exe`、C/C++/Win32 头文件、CRT 启动对象、`libstdc++.a` / `libgcc*` / Win32 导入库、工具链运行所需 DLL，以及供 pybind11 扩展编译使用的 Python `Include/` 头文件与 `libs/python313.lib`、`libs/python3.lib`。
 - **运行依赖全量**：`hywpy`（全部子模块、`grammar.lark` 与全部模板，含 `hywpy.runtime`）、`lark`、`jinja2`、`markupsafe`、`pybind11`、`packaging`。
-- 当前 Python 的 `Include/` 头文件、`libs/python313.lib` 与 `libs/python3.lib`（用于在未安装 Python 的机器上通过 g++ 编译 pybind11 扩展，例如 Python 宿主的 `cpp '''...'''` 块）。
 
-使用方式：把 `hywpy.exe` 复制到任意目录，直接执行 `hywpy.exe new demo`、`hywpy.exe run demo\main.hywpy`、`hywpy.exe run --host cpp app.hywpy`、`hywpy.exe run script.py` 等，无需安装 Python、hywpy 或其任何 Python 依赖。运行时注意：
+**懒解压与缓存**：为避免每次启动解压数千个文件，`python_lib.zip`、`tcl.zip` 与 `toolchain.zip` 只在真正需要时解压一次到用户缓存目录（默认 `%LOCALAPPDATA%\hywpy\python\` 与 `%LOCALAPPDATA%\hywpy\toolchain\`，可用环境变量 `HYWPY_PYTHON_CACHE` / `HYWPY_TOOLCHAIN_CACHE` 覆盖），之后复用缓存：
 
-- **无需安装 Python**：Python 宿主混合项目（`cpp '''...'''`）、C++ 宿主转译（`--host cpp`）与纯 Python 都由内置解释器 + 内置完整标准库运行；C++ 宿主生成 `main.py` 由内置解释器执行，不再链接外部 Python。
-- **仍需要系统 PATH 中有 `g++` 的情况**：仅限 Python 宿主 `cpp '''...'''` 扩展（编译 pybind11 `.pyd`）与纯 C++ `.cpp` 程序；C++ 宿主转译与纯 Python 运行不需要 g++。
-- 纯 C++ 生成的原生可执行文件仅依赖系统 C/C++ 运行库；打包版本与构建时的 Python ABI 绑定（此处为 CPython 3.13 64 位，扩展后缀 `.cp313-win_amd64.pyd`），更换 Python 版本后请重新运行打包脚本。
-- 已验证离线场景：把 `hywpy.exe` 复制到独立目录并在 `PATH` 仅保留 Windows 系统目录（没有 `python`、没有 `g++`）时，C++ 宿主转译/运行、纯 Python 脚本导入 `sqlite3` / `ssl` / `tkinter` / `logging.handlers` / `email` 等标准库全部正常；`PATH` 仅额外提供 `g++` 时，`hywpy new` + `run main.hywpy`（编译并加载 pybind11 扩展）与纯 C++ 编译运行同样正常。
+- 普通命令（`--version`、`info`、`new`、C++ 宿主转译与纯 Python）不会解压 g++；直接启动即可运行。
+- 用户 Python 脚本首次导入标准库缺失模块（如 `sqlite3`、`logging.handlers`、`email.mime.text`）时，`hywpy.frozen` 中的查找器才解压完整标准库，并修正 PyInstaller 提前从 PYZ 加载的 `logging`、`email` 等包的模块搜索路径。
+- 首次导入 `tkinter` / `_tkinter` 时才解压 `tcl.zip` 并设置 `TCL_LIBRARY` / `TK_LIBRARY`。
+- 首次需要 C++ 编译（Python 宿主 `cpp '''...'''` 扩展、纯 C++ 或其 `check`）时，`hywpy.toolchain` 才解压 g++ 工具链并把缓存中的 `bin/` 放到 `PATH` 最前面；`cpp_backend` 使用缓存里的 `python-include/` 编译 pybind11 扩展。生成的缓存目录约 200 MB，只需首次解压几秒。
+
+使用方式：把 `hywpy.exe` 复制到任意目录，直接执行 `hywpy.exe new demo`、`hywpy.exe run demo\main.hywpy`、`hywpy.exe run --host cpp app.hywpy`、`hywpy.exe run script.py` 等，**无需安装 Python、g++、MSYS2、hywpy 或其任何 Python 依赖**。运行时注意：
+
+- **无需 Python**：Python 宿主混合项目（`cpp '''...'''`）、C++ 宿主转译（`--host cpp`）与纯 Python 都由内置解释器 + 内置完整标准库运行；C++ 宿主生成 `main.py` 由内置解释器执行，不再链接外部 Python。
+- **无需 g++**：Python 宿主 `cpp '''...'''` 扩展（编译 pybind11 `.pyd`）与纯 C++ `.cpp` 程序使用随 `hywpy.exe` 打包的 g++ 16.1.0 工具链（懒解压到缓存）；C++ 宿主转译与纯 Python 完全不需要 C++ 编译器。
+- **离线验证**：把 `hywpy.exe` 复制到独立目录，`PATH` 仅保留 Windows 系统目录（没有 `python`、没有 `g++`、没有 MSYS2），并使用全新的空缓存目录，已验证：
+  - `hywpy.exe run --host cpp counter.hywpy`（内联 `def` + `a++` / `a--` + `std::cout`）与 `std::cin` 输入、参数转发、`check` / `build` 均正常；
+  - 纯 Python 脚本导入并实际使用 100 个标准库/运行依赖模块（`sqlite3`、`ssl`、`tkinter`、`csv`、`json`、`logging.handlers`、`email.mime.text`、`unittest.mock`、`asyncio`、`zoneinfo`、`lzma`、`bz2`、`decimal`、`ctypes`、`lark`、`jinja2`、`pybind11`、`hywpy.runtime` 等）全部成功；
+  - `hywpy.exe new demo` + `hywpy.exe run demo\main.hywpy`（Python 宿主，用打包的 g++ 编译并加载 pybind11 扩展）输出 `7`、`[5, 4, 3, 1, 1]`；
+  - 纯 C++ `native.cpp` 编译运行成功（排序并输出 `bundled g++ ok`）。
+- 打包版本对应 Windows x64 / CPython 3.13 / MSYS2 UCRT64 g++ 16.1.0（扩展后缀 `.cp313-win_amd64.pyd`）；更换 Python 或 g++ 版本后请重新运行打包脚本。
 
 ### 缓存
 
@@ -346,7 +357,8 @@ hywpy/
 │   ├── builder.py              # check / build 流程编排、语法映射
 │   ├── codegen.py              # 生成 Python 入口与 source map
 │   ├── cache.py                # 内容哈希缓存（.hywpycache）
-│   ├── frozen.py               # 冻结版 hywpy.exe 内置 Python 运行时引导
+│   ├── frozen.py               # 冻结版 hywpy.exe 运行时引导（懒解压标准库/Tcl/Tk）
+│   ├── toolchain.py            # 冻结版打包的 g++ 工具链懒解压与 PATH 激活
 │   ├── config.py               # .hyproj 解析与宿主语言解析
 │   ├── errors.py               # 错误码与 rustc 风格诊断格式化
 │   ├── frontend/
@@ -370,7 +382,9 @@ hywpy/
 ├── packaging/
 │   └── hywpy_entry.py          # PyInstaller 打包入口
 ├── scripts/
-│   └── build_exe.ps1           # 一键构建 dist/hywpy.exe
+│   ├── build_exe.ps1           # 一键构建 dist/hywpy.exe（打包 Python + g++）
+│   ├── pack_directory.py       # 把标准库/Tcl/Tk 目录压成带版本号的 zip
+│   └── stage_toolchain.py      # 从 MSYS2 UCRT64 提取最小独立 g++ 工具链并压缩
 └── tests/                      # 单元测试、编译集成测试、端到端测试
 ```
 
@@ -385,8 +399,9 @@ python -m build
 powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 ```
 
-- 测试包括前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量/自增自减/控制流/函数/输入输出/错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器回归、冻结运行时引导、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
-- 当前共 356 个测试，整体行覆盖率约 91%（目标 ≥ 80%）。
+- 测试包括前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量/自增自减/控制流/函数/输入输出/错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器回归、冻结运行时引导（标准库/Tcl 懒解压、预加载包重定向）、内置 g++ 工具链解压缓存、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
+- 当前共 378 个测试，整体行覆盖率约 91%（目标 ≥ 80%）。
+- 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 会把它精简打包；也可用 `-Gpp <路径>` 指定）。
 
 ## Git 提交约定
 
@@ -416,6 +431,8 @@ docs: rewrite README for hybrid toolchain
 - [x] `.cpp` 混合写法自动识别；`hywpy check` 对 C++ 宿主转译结果做 Python 语法校验并映射回原行号
 - [x] 较早期版本中的原生嵌入路径（`pybind11::embed` 生成器）仍保留在库内
 - [x] PyInstaller 打包独立可执行文件 `hywpy.exe`
+- [x] `hywpy.exe` 内置完整 CPython 标准库、Tcl/Tk 与依赖（懒解压缓存），目标机器无需 Python
+- [x] `hywpy.exe` 内置 g++ 16.1.0 工具链（头文件/CRT/运行库/DLL/Python Include，懒解压缓存），目标机器无需 g++ 或 MSYS2
 - [ ] 更完整的 C++ 子集转译（类/结构体、模板、更多标准库方法等）
 - [ ] 原生嵌入路径的 `[bridge]` GIL / 异常策略接入
 - [ ] 内联 Python `def` 的 `$var` 插值与更多发行方式
