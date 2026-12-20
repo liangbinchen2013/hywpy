@@ -86,9 +86,11 @@ def test_generates_bindings_for_namespaced_functions() -> None:
         filename="ns.hywpy",
     )
     result = generate_bindings(module)
-    assert result.exported_names == ("add", "top")
+    assert result.exported_names == ("add", "top", "math")
     assert '    m.def("add", &math::add);' in result.cpp_source
     assert '    m.def("top", &top);' in result.cpp_source
+    assert 'pybind11::module_ hywpy_ns = m.def_submodule("math");' in result.cpp_source
+    assert 'hywpy_ns.def("add", &math::add);' in result.cpp_source
 
 
 def test_accepts_void_return_and_const_reference_param() -> None:
@@ -257,3 +259,43 @@ def test_block_codes_override_keeps_error_offsets_on_original_code() -> None:
 def test_scan_functions_is_reexported_from_bridge() -> None:
     decls = scan_functions("int one() { return 1; }")
     assert [decl.name for decl in decls] == ["one"]
+
+
+def test_generates_adapters_for_const_char_pointer_and_char_boundaries() -> None:
+    module = parse(
+        "cpp '''\n"
+        'const char* name() { return "hywpy"; }\n'
+        'std::string greet(const char* who) { return std::string("hi ") + who; }\n'
+        "char first(const std::string& text) { return text[0]; }\n"
+        "char initial(const char* text) { return text[0]; }\n"
+        "'''\n",
+        filename="adapters.hywpy",
+    )
+
+    result = generate_bindings(module)
+
+    assert result.exported_names == ("name", "greet", "first", "initial")
+    assert "const char* hywpy_result = name();" in result.cpp_source
+    assert "return hywpy_result ? std::string(hywpy_result) : std::string();" in result.cpp_source
+    assert 'm.def("greet"' in result.cpp_source
+    assert "who.c_str()" in result.cpp_source
+    assert "static_cast<char>(first(text))" in result.cpp_source
+    assert "static_cast<char>(initial(text.c_str()))" in result.cpp_source
+
+
+def test_generates_namespace_submodule_and_flat_alias() -> None:
+    module = parse(
+        "cpp '''\n"
+        "namespace math { int add(int a, int b) { return a + b; } }\n"
+        "int top() { return 1; }\n"
+        "'''\n",
+        filename="ns.hywpy",
+    )
+
+    result = generate_bindings(module)
+
+    assert result.exported_names == ("add", "top", "math")
+    assert 'pybind11::module_ hywpy_ns = m.def_submodule("math");' in result.cpp_source
+    assert 'hywpy_ns.def("add",' in result.cpp_source
+    assert 'm.def("add",' in result.cpp_source
+    assert 'm.def("top",' in result.cpp_source

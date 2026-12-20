@@ -10,7 +10,12 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader
 
 from hywpy.bridge.cpp_scan import FunctionDecl, scan_functions
-from hywpy.bridge.marshalling import validate_param_type, validate_return_type
+from hywpy.bridge.marshalling import (
+    CHAR_TYPES,
+    normalize_cpp_type,
+    validate_param_type,
+    validate_return_type,
+)
 from hywpy.errors import HywpyError, SourceSpan
 from hywpy.frontend.ast_nodes import EmbedBlock, Module
 
@@ -31,6 +36,8 @@ class BindingResult:
 class _GeneratedFunction:
     export_name: str
     qualified_name: str
+    namespace: str = ""
+    binding_expr: str = ""
 
 
 @cache
@@ -93,15 +100,32 @@ def generate_bindings(
                 )
             seen[decl.name] = name_span
             _validate_function(module, block, decl)
+            namespace = ""
+            if "::" in decl.qualified_name:
+                namespace = decl.qualified_name.rsplit("::", 1)[0]
             generated.append(
-                _GeneratedFunction(export_name=decl.name, qualified_name=decl.qualified_name)
+                _GeneratedFunction(
+                    export_name=decl.name,
+                    qualified_name=decl.qualified_name,
+                    namespace=namespace,
+                    binding_expr=_binding_expression(decl),
+                )
             )
             exported_names.append(decl.name)
 
+    namespaces: dict[str, list[_GeneratedFunction]] = {}
+    for function in generated:
+        if function.namespace:
+            namespaces.setdefault(function.namespace, []).append(function)
+    for namespace in namespaces:
+        root = namespace.split("::", 1)[0]
+        if root not in exported_names:
+            exported_names.append(root)
     cpp_source = render_template(
         "pybind_module.cpp.j2",
         blocks=block_views,
         functions=generated,
+        namespaces=namespaces,
         module_name=module_name,
     )
     return BindingResult(
@@ -132,6 +156,48 @@ def _validate_function(module: Module, block: EmbedBlock, decl: FunctionDecl) ->
             context=f"函数 '{decl.name}' 的{label}",
             span=span,
         )
+
+
+def _binding_expression(decl: FunctionDecl) -> str:
+    return_type = normalize_cpp_type(decl.return_type)
+    param_types = [normalize_cpp_type(param.type) for param in decl.params]
+    special = (
+        return_type == "const char*"
+        or return_type in CHAR_TYPES
+        or any(pt == "const char*" or pt in CHAR_TYPES for pt in param_types)
+    )
+    if not special:
+        return f"&{decl.qualified_name}"
+
+    lambda_params: list[str] = []
+    call_args: list[str] = []
+    for index, (param, raw_type) in enumerate(zip(decl.params, param_types, strict=False)):
+        name = param.name or f"arg{index}"
+        if raw_type == "const char*":
+            lambda_params.append(f"std::string {name}")
+            call_args.append(f"{name}.c_str()")
+        elif raw_type in CHAR_TYPES:
+            lambda_params.append(f"std::string {name}")
+            converted = f"static_cast<{raw_type}>({name}.empty() ? '\\0' : {name}[0])"
+            call_args.append(converted)
+        else:
+            lambda_params.append(f"{param.type.strip()} {name}")
+            call_args.append(name)
+
+    call = f"{decl.qualified_name}({', '.join(call_args)})"
+    if return_type == "void":
+        body = f"{{ {call}; }}"
+        return f"[]({', '.join(lambda_params)}) {body}"
+    if return_type == "const char*":
+        body = (
+            "{ const char* hywpy_result = " + call + "; "
+            "return hywpy_result ? std::string(hywpy_result) : std::string(); }"
+        )
+        return f"[]({', '.join(lambda_params)}) -> std::string {body}"
+    if return_type in CHAR_TYPES:
+        body = f"{{ return std::string(1, static_cast<char>({call})); }}"
+        return f"[]({', '.join(lambda_params)}) -> std::string {body}"
+    return f"[]({', '.join(lambda_params)}) -> {decl.return_type.strip()} {{ return {call}; }}"
 
 
 def _span(module: Module, block: EmbedBlock, offset: int, length: int) -> SourceSpan:
