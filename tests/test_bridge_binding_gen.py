@@ -89,8 +89,8 @@ def test_generates_bindings_for_namespaced_functions() -> None:
     assert result.exported_names == ("add", "top", "math")
     assert '    m.def("add", &math::add);' in result.cpp_source
     assert '    m.def("top", &top);' in result.cpp_source
-    assert 'pybind11::module_ hywpy_ns = m.def_submodule("math");' in result.cpp_source
-    assert 'hywpy_ns.def("add", &math::add);' in result.cpp_source
+    assert 'pybind11::module_ hywpy_ns_0 = m.def_submodule("math");' in result.cpp_source
+    assert 'hywpy_ns_0.def("add", &math::add);' in result.cpp_source
 
 
 def test_accepts_void_return_and_const_reference_param() -> None:
@@ -295,7 +295,32 @@ def test_generates_namespace_submodule_and_flat_alias() -> None:
     result = generate_bindings(module)
 
     assert result.exported_names == ("add", "top", "math")
-    assert 'pybind11::module_ hywpy_ns = m.def_submodule("math");' in result.cpp_source
-    assert 'hywpy_ns.def("add",' in result.cpp_source
+    assert 'pybind11::module_ hywpy_ns_0 = m.def_submodule("math");' in result.cpp_source
+    assert 'hywpy_ns_0.def("add",' in result.cpp_source
     assert 'm.def("add",' in result.cpp_source
     assert 'm.def("top",' in result.cpp_source
+
+
+def test_generates_nested_namespace_submodules_and_flat_alias() -> None:
+    module = parse(
+        "cpp '''\n"
+        "namespace a {\n"
+        "    namespace b {\n"
+        "        int f(int x) { return x + 100; }\n"
+        "    }\n"
+        "}\n"
+        "namespace a { int g() { return 7; } }\n"
+        "'''\n",
+        filename="nested.hywpy",
+    )
+
+    result = generate_bindings(module)
+
+    assert result.exported_names == ("f", "g", "a")
+    assert 'pybind11::module_ hywpy_ns_0 = m.def_submodule("a");' in result.cpp_source
+    assert 'pybind11::module_ hywpy_ns_1 = hywpy_ns_0.def_submodule("b");' in result.cpp_source
+    assert 'hywpy_ns_1.def("f", &a::b::f);' in result.cpp_source
+    assert 'hywpy_ns_0.def("f", &a::b::f);' in result.cpp_source
+    assert 'hywpy_ns_0.def("g", &a::g);' in result.cpp_source
+    assert 'm.def("f", &a::b::f);' in result.cpp_source
+    assert 'm.def("g", &a::g);' in result.cpp_source

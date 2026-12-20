@@ -121,11 +121,30 @@ def generate_bindings(
         root = namespace.split("::", 1)[0]
         if root not in exported_names:
             exported_names.append(root)
+    namespace_paths: set[tuple[str, ...]] = set()
+    for namespace in namespaces:
+        parts = tuple(namespace.split("::"))
+        for length in range(1, len(parts) + 1):
+            namespace_paths.add(parts[:length])
+    namespace_vars: dict[str, str] = {}
+    namespace_modules: list[dict[str, str]] = []
+    for index, path in enumerate(sorted(namespace_paths, key=lambda p: (len(p), p))):
+        full_name = "::".join(path)
+        variable = f"hywpy_ns_{index}"
+        namespace_vars[full_name] = variable
+        parent = "m" if len(path) == 1 else namespace_vars["::".join(path[:-1])]
+        namespace_modules.append({"var": variable, "parent": parent, "name": path[-1]})
+    namespace_root_vars = {
+        full_name: namespace_vars[full_name.split("::", 1)[0]] for full_name in namespace_vars
+    }
     cpp_source = render_template(
         "pybind_module.cpp.j2",
         blocks=block_views,
         functions=generated,
         namespaces=namespaces,
+        namespace_modules=namespace_modules,
+        namespace_vars=namespace_vars,
+        namespace_root_vars=namespace_root_vars,
         module_name=module_name,
     )
     return BindingResult(

@@ -14,19 +14,17 @@
 
 PYBIND11_MODULE({{ module_name }}, m) {
     m.doc() = "hywpy generated bridge module";
-{% for function in functions if not function.namespace %}
-    m.def("{{ function.export_name }}", {{ function.binding_expr }});
-{% endfor %}
-{% for namespace, namespace_functions in (namespaces | default({})).items() %}
-    {
-        pybind11::module_ hywpy_ns = m.def_submodule("{{ namespace }}");
-{% for function in namespace_functions %}
-        hywpy_ns.def("{{ function.export_name }}", {{ function.binding_expr }});
-{% endfor %}
-        (void)hywpy_ns;
-    }
+{% for module in (namespace_modules | default([])) %}
+    pybind11::module_ {{ module.var }} = {{ module.parent }}.def_submodule("{{ module.name }}");
 {% endfor %}
 {% for function in functions if function.namespace %}
+    {{ (namespace_vars | default({}))[function.namespace] }}.def("{{ function.export_name }}", {{ function.binding_expr }});
+{% if '::' in function.namespace %}
+    {{ (namespace_root_vars | default({}))[function.namespace] }}.def("{{ function.export_name }}", {{ function.binding_expr }});
+{% endif %}
+    m.def("{{ function.export_name }}", {{ function.binding_expr }});
+{% endfor %}
+{% for function in functions if not function.namespace %}
     m.def("{{ function.export_name }}", {{ function.binding_expr }});
 {% endfor %}
 }
