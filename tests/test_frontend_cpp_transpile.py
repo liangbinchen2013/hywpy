@@ -334,7 +334,7 @@ def test_transpile_py_call_and_cast_bridge_syntax() -> None:
     )
 
     assert "scale(5)" in generated.source
-    assert "py" not in generated.source.replace("copy", "")
+    assert "py::" not in generated.source
     assert ".cast" not in generated.source
     assert _execute(generated) == "50\n"
 
@@ -769,7 +769,7 @@ def test_transpile_python_colon_if_elif_else_while_and_one_line_suite() -> None:
         "}\n"
     )
 
-    assert "if i % 2 == 0:" in generated.source
+    assert "_hywpy_mod(i, 2) == 0:" in generated.source
     assert "elif i == 3:" in generated.source
     assert "while x > 0:" in generated.source
     assert _execute(generated) == "24\n"
