@@ -24,6 +24,7 @@ from hywpy.codegen import GeneratedPython, dump_source_map, generate_python_entr
 from hywpy.config import ProjectConfig
 from hywpy.errors import HywpyError, SourceSpan
 from hywpy.frontend.ast_nodes import EmbedBlock, Module
+from hywpy.frontend.cpp_transpile import transpile_cpp_host
 from hywpy.frontend.inline_python import InlinePythonFunction
 from hywpy.frontend.interpolation import interpolate_module
 from hywpy.frontend.parser import parse_file
@@ -83,6 +84,30 @@ class CppBuildResult:
     cache_hit: bool
     cache_key: str | None
     check: CppCheckResult | None = None
+
+
+@dataclass(frozen=True)
+class CppTranspileCheckResult:
+    """Validated C++-host module transpiled into Python source."""
+
+    source_path: Path
+    module: Module
+    interpolated: Mapping[EmbedBlock, str]
+    generated: GeneratedPython
+
+
+@dataclass(frozen=True)
+class CppTranspileBuildResult:
+    """Artifacts written to disk by :func:`build_cpp_transpiled`."""
+
+    source_path: Path
+    output_dir: Path
+    entry_path: Path
+    source_map_path: Path
+    generated: GeneratedPython
+    cache_hit: bool
+    cache_key: str | None
+    check: CppTranspileCheckResult | None = None
 
 
 @dataclass(frozen=True)
@@ -187,6 +212,83 @@ def build_cpp_executable(
     )
     if cache_dir is not None and cache_key is not None:
         _store_cached_cpp_build(Path(cache_dir), cache_key, result)
+    return result
+
+
+def check_cpp_transpiled(source_path: str | Path) -> CppTranspileCheckResult:
+    """Parse a C++-host module, transpile it to Python and validate the result."""
+    path = Path(source_path)
+    module = parse_file(path, host="cpp")
+    interpolated = interpolate_module(module)
+    generated = transpile_cpp_host(module, block_codes=interpolated)
+    validate_python_entry(
+        generated,
+        source_path=path,
+        source=module.source,
+        hint="请检查 C++ 宿主代码转译为 Python 后的语法，或使用了不支持的 C++ 写法",
+    )
+    return CppTranspileCheckResult(
+        source_path=path,
+        module=module,
+        interpolated=interpolated,
+        generated=generated,
+    )
+
+
+def build_cpp_transpiled(
+    source_path: str | Path,
+    *,
+    output_dir: str | Path,
+    config: ProjectConfig | None = None,
+    cache_dir: str | Path | None = None,
+) -> CppTranspileBuildResult:
+    """Transpile a C++-host module to ``main.py`` (+ source map) and cache it."""
+    path = Path(source_path)
+    out_dir = Path(output_dir)
+    source_bytes = _read_source_bytes(path)
+    base_dir = (
+        config.root if config is not None and config.root is not None else path.resolve().parent
+    )
+    cache_key: str | None = None
+    if cache_dir is not None:
+        cache_root = Path(cache_dir)
+        cache_key = compute_cache_key(
+            source_path=path,
+            source_bytes=source_bytes,
+            config=config,
+            base_dir=base_dir,
+            module_name="main",
+            host="cpp-transpile",
+        )
+        cached = _restore_cached_transpiled_build(cache_root, cache_key, out_dir, path)
+        if cached is not None:
+            return cached
+
+    check = check_cpp_transpiled(path)
+    entry_path = out_dir / ENTRY_FILENAME
+    source_map_path = out_dir / SOURCE_MAP_FILENAME
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        entry_path.write_text(check.generated.source, encoding="utf-8", newline="\n")
+        source_map_path.write_text(
+            dump_source_map(check.generated, source_path=str(path)),
+            encoding="utf-8",
+            newline="\n",
+        )
+    except OSError as exc:
+        raise HywpyError("E3005", f"无法写入构建产物到 {out_dir}: {exc}") from exc
+    result = CppTranspileBuildResult(
+        source_path=path,
+        output_dir=out_dir,
+        entry_path=entry_path,
+        source_map_path=source_map_path,
+        generated=check.generated,
+        cache_hit=False,
+        cache_key=cache_key,
+        check=check,
+    )
+    if cache_dir is not None and cache_key is not None:
+        _store_cached_transpiled_build(Path(cache_dir), cache_key, result)
     return result
 
 
@@ -384,6 +486,7 @@ def validate_python_entry(
     *,
     source_path: str | Path,
     source: str,
+    hint: str | None = None,
 ) -> None:
     """Compile generated Python and map syntax errors back to the source file."""
     try:
@@ -400,7 +503,7 @@ def validate_python_entry(
         raise HywpyError(
             "E1002",
             f"Python 语法错误: {exc.msg}",
-            hint="请检查 Python 代码的冒号、括号和缩进",
+            hint=hint or "请检查 Python 代码的冒号、括号和缩进",
             span=SourceSpan(
                 file=str(source_path),
                 line=original_line,
@@ -566,6 +669,51 @@ def _validate_inline_python(
             ) from exc
 
 
+def _store_cached_transpiled_build(
+    cache_root: Path,
+    key: str,
+    result: CppTranspileBuildResult,
+) -> None:
+    store_build(
+        cache_root,
+        key,
+        files={
+            ENTRY_FILENAME: result.entry_path,
+            SOURCE_MAP_FILENAME: result.source_map_path,
+        },
+        manifest={"hywpy": __version__, "host": "cpp-transpile"},
+    )
+
+
+def _restore_cached_transpiled_build(
+    cache_root: Path,
+    key: str,
+    out_dir: Path,
+    source_path: Path,
+) -> CppTranspileBuildResult | None:
+    manifest = restore_build(cache_root, key, out_dir)
+    if manifest is None or manifest.get("host") != "cpp-transpile":
+        return None
+    try:
+        entry_path = out_dir / ENTRY_FILENAME
+        source_map_path = out_dir / SOURCE_MAP_FILENAME
+        source = entry_path.read_text(encoding="utf-8")
+        payload = json.loads(source_map_path.read_text(encoding="utf-8"))
+        line_map = tuple(int(item) for item in payload["lines"])
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return None
+    return CppTranspileBuildResult(
+        source_path=source_path,
+        output_dir=out_dir,
+        entry_path=entry_path,
+        source_map_path=source_map_path,
+        generated=GeneratedPython(source=source, line_map=line_map, imported_names=()),
+        cache_hit=True,
+        cache_key=key,
+        check=None,
+    )
+
+
 def _store_cached_cpp_build(cache_root: Path, key: str, result: CppBuildResult) -> None:
     files: dict[str, Path] = {
         result.cpp_source_path.name: result.cpp_source_path,
@@ -660,12 +808,16 @@ __all__ = [
     "CheckResult",
     "CppBuildResult",
     "CppCheckResult",
+    "CppTranspileBuildResult",
+    "CppTranspileCheckResult",
     "NativeBuildResult",
     "NativeCheckResult",
     "build_cpp_executable",
+    "build_cpp_transpiled",
     "build_module",
     "build_native_cpp",
     "check_cpp_host",
+    "check_cpp_transpiled",
     "check_module",
     "check_native_cpp",
     "prepare_pure_python",
