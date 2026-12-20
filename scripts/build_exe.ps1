@@ -1,5 +1,6 @@
 param(
-    [string]$Python = ".venv\Scripts\python.exe"
+    [string]$Python = ".venv\Scripts\python.exe",
+    [string]$Gpp = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,6 +45,42 @@ if ($hasTcl) {
     Copy-Item $pyTclSrc (Join-Path $stage "tcl") -Recurse
 }
 
+# Pack the stdlib and Tcl/Tk data as single archives: hywpy.exe extracts them
+# lazily into a persistent cache, avoiding thousands of files on every start.
+$pythonLibZip = Join-Path (Get-Location) "build\python_lib.zip"
+$pythonLibVersion = Join-Path (Get-Location) "build\python_lib.version"
+& $Python scripts\pack_directory.py --source (Join-Path $stage "Lib") --zip $pythonLibZip --version-file $pythonLibVersion
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to pack Python standard library archive"
+}
+$tclZip = Join-Path (Get-Location) "build\tcl.zip"
+$tclVersion = Join-Path (Get-Location) "build\tcl.version"
+if ($hasTcl) {
+    & $Python scripts\pack_directory.py --source (Join-Path $stage "tcl") --zip $tclZip --version-file $tclVersion
+    if ($LASTEXITCODE -ne 0) {
+        throw "Failed to pack Tcl/Tk archive"
+    }
+}
+
+# Stage the bundled MSYS2 UCRT64 g++ toolchain as a lazily extracted archive.
+$toolchainZip = Join-Path (Get-Location) "build\toolchain.zip"
+$toolchainVersion = Join-Path (Get-Location) "build\toolchain.version"
+$toolchainStaging = Join-Path (Get-Location) "build\toolchain-staging"
+$stageArgs = @(
+    "scripts\stage_toolchain.py",
+    "--staging-dir", $toolchainStaging,
+    "--zip", $toolchainZip,
+    "--version-file", $toolchainVersion,
+    "--python-include", $pyInclude
+)
+if ($Gpp) {
+    $stageArgs += @("--gpp", $Gpp)
+}
+& $Python @stageArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Failed to stage bundled g++ toolchain"
+}
+
 $argsList = @(
     "-m", "PyInstaller",
     "--noconfirm",
@@ -58,10 +95,12 @@ $argsList = @(
     "--collect-all", "markupsafe",
     "--collect-all", "pybind11",
     "--collect-all", "packaging",
-    "--add-data", "$pyInclude;Include",
     "--add-data", "$pyLib;libs",
-    "--add-data", "$(Join-Path $stage 'Lib');Lib",
-    "--add-data", "$(Join-Path $stage 'DLLs');DLLs"
+    "--add-data", "$pythonLibZip;.",
+    "--add-data", "$pythonLibVersion;.",
+    "--add-data", "$(Join-Path $stage 'DLLs');DLLs",
+    "--add-data", "$toolchainZip;toolchain",
+    "--add-data", "$toolchainVersion;toolchain"
 )
 
 $py3Lib = Join-Path $pyLibs "python3.lib"
@@ -69,7 +108,7 @@ if (Test-Path $py3Lib) {
     $argsList += @("--add-data", "$py3Lib;libs")
 }
 if ($hasTcl) {
-    $argsList += @("--add-data", "$(Join-Path $stage 'tcl');tcl")
+    $argsList += @("--add-data", "$tclZip;.", "--add-data", "$tclVersion;.")
 }
 
 $argsList += @(
@@ -85,4 +124,4 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Write-Host "Built: dist\hywpy.exe (bundled CPython $pyVersion stdlib, DLLs, Tcl/Tk, dependencies)"
+Write-Host "Built: dist\hywpy.exe (bundled CPython $pyVersion stdlib, DLLs, Tcl/Tk, dependencies, g++ toolchain)"
