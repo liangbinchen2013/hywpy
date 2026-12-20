@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 _MULTI_OPS = (
     "<<=",
     ">>=",
+    "//",
     "++",
     "--",
     "<<",
@@ -286,6 +287,11 @@ def tokenize_cpp(code: str) -> list[CppToken]:
             continue
         at_line_start = False
         if char == "/" and index + 1 < length and code[index + 1] == "/":
+            if _is_floor_division(code, index):
+                tokens.append(CppToken("op", "//", line, column))
+                index += 2
+                column += 2
+                continue
             while index < length and code[index] != "\n":
                 index += 1
                 column += 1
@@ -358,6 +364,43 @@ def tokenize_cpp(code: str) -> list[CppToken]:
         index += 1
         column += 1
     return tokens
+
+
+def _is_floor_division(code: str, index: int) -> bool:
+    """Tell Python ``//`` floor division apart from a C++ ``//`` comment.
+
+    C++ has no floor division, but the hywpy C++-host dialect accepts Python
+    expressions inside functions. ``//`` is treated as floor division when it
+    appears between expressions on the same line; standalone or statement-tail
+    comments remain comments.
+    """
+    previous = index - 1
+    while previous >= 0 and code[previous] in " \t\r":
+        previous -= 1
+    if previous < 0 or code[previous] == "\n" or code[previous] in "{};,":
+        return False
+    end = code.find("\n", index + 2)
+    if end == -1:
+        end = len(code)
+    tail = code[index + 2 : end].strip()
+    while tail.endswith((";", "}")):
+        tail = tail[:-1].rstrip()
+    if not tail or any(ord(char) > 127 for char in tail):
+        return False
+    first = tail[0]
+    if not (first.isalnum() or first in "([+-~."):
+        return False
+    line_start = code.rfind("\n", 0, index) + 1
+    prefix = code[line_start:index].lstrip()
+    if prefix.startswith(("if", "while", "for", "switch", "else")) and code[previous] == ")":
+        return False
+    if (
+        " " in tail
+        and any(char.isalpha() for char in tail)
+        and not any(operator in tail for operator in "()[]+-*/%<>=&|")
+    ):
+        return False
+    return True
 
 
 def transpile_cpp_host(
@@ -771,6 +814,23 @@ class _Transpiler:
         count = len(tokens)
         if tokens[start].kind != "id":
             return False
+        if tokens[start].text == "def" and start + 2 < count:
+            name_token = tokens[start + 1]
+            if name_token.kind != "id" or tokens[start + 2].text != "(":
+                return False
+            cursor = start + 2
+            close = _find_matching(tokens, cursor, "(", ")")
+            if close is None or close + 1 >= count or tokens[close + 1].text != "{":
+                return False
+            opening = tokens[close + 1]
+            params = tokens[cursor + 1 : close]
+            self._pos = close + 2
+            params_text = self._translate_params(params)
+            self._emit(f"def {name_token.text}({params_text}):", name_token.line, indent)
+            produced = self._parse_braced_content(opening, indent + 1, in_function=True)
+            if not produced:
+                self._emit("pass", opening.line, indent + 1)
+            return True
         cursor = start
         while cursor < count and tokens[cursor].text not in {"(", ";", "=", "{", "}", ",", ":"}:
             cursor += 1

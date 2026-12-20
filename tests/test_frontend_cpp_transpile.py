@@ -550,3 +550,141 @@ def test_transpile_global_declarations_and_empty_blocks() -> None:
     assert "uninitialized = 0" in generated.source
     assert "pass" in generated.source
     assert _execute(generated) == ""
+
+
+def test_tokenize_cpp_recognizes_floor_division_but_skips_comments() -> None:
+    code = (
+        "int main() {\n"
+        "    // full line comment\n"
+        "    mid = (l + r) // 2\n"
+        "    int x = 1; // trailing comment\n"
+        "    if (x > 0) // control header comment\n"
+        "        x++;\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    texts = [token.text for token in tokenize_cpp(code)]
+
+    assert texts.count("//") == 1
+    assert texts.index("//") == texts.index("2") - 1
+    assert "full" not in texts
+    assert "trailing" not in texts
+    assert "control" not in texts
+
+
+def test_transpile_braced_python_def_functions_and_floor_division() -> None:
+    generated = _transpile(
+        "#include <iostream>\n"
+        "def build(node, l, r, arr, tree) {\n"
+        "    if(l == r) {\n"
+        "        tree[node] = arr[l]\n"
+        "        return\n"
+        "    }\n"
+        "    mid = (l + r) // 2\n"
+        "    build(node * 2, l, mid, arr, tree)\n"
+        "    build(node * 2 + 1, mid + 1, r, arr, tree)\n"
+        "    tree[node] = tree[node * 2] + tree[node * 2 + 1]\n"
+        "}\n"
+        "int main() {\n"
+        "    arr = [1, 2, 3, 4, 5]\n"
+        "    tree = [0] * 20\n"
+        "    build(1, 0, 4, arr, tree)\n"
+        "    std::cout << tree[1] << std::endl;\n"
+        "    return 0\n"
+        "}\n"
+    )
+
+    assert "def build(node, l, r, arr, tree):" in generated.source
+    assert "mid = ( l + r ) // 2" in generated.source
+    assert _execute(generated) == "15\n"
+
+
+def test_transpile_user_segment_tree_program_end_to_end() -> None:
+    generated = _transpile(
+        "#include <iostream>\n"
+        "#include <vector>\n"
+        "\n"
+        "def build(node, l, r, arr, tree) {\n"
+        "    if(l == r) {\n"
+        "        tree[node] = arr[l]\n"
+        "        return\n"
+        "    }\n"
+        "    mid = (l + r) // 2\n"
+        "    build(node * 2, l, mid, arr, tree)\n"
+        "    build(node * 2 + 1, mid + 1, r, arr, tree)\n"
+        "    tree[node] = tree[node * 2] + tree[node * 2 + 1]\n"
+        "}\n"
+        "\n"
+        "def update(node, l, r, idx, val, tree) {\n"
+        "    if(l == r) {\n"
+        "        tree[node] = val\n"
+        "        return\n"
+        "    }\n"
+        "    mid = (l + r) // 2\n"
+        "    if(idx <= mid) {\n"
+        "        update(node * 2, l, mid, idx, val, tree)\n"
+        "    } else {\n"
+        "        update(node * 2 + 1, mid + 1, r, idx, val, tree)\n"
+        "    }\n"
+        "    tree[node] = tree[node * 2] + tree[node * 2 + 1]\n"
+        "}\n"
+        "\n"
+        "def query(node, l, r, ql, qr, tree) {\n"
+        "    if(ql <= l && r <= qr) {\n"
+        "        return tree[node]\n"
+        "    }\n"
+        "    mid = (l + r) // 2\n"
+        "    res = 0\n"
+        "    if(ql <= mid) {\n"
+        "        res = res + query(node * 2, l, mid, ql, qr, tree)\n"
+        "    }\n"
+        "    if(qr > mid) {\n"
+        "        res = res + query(node * 2 + 1, mid + 1, r, ql, qr, tree)\n"
+        "    }\n"
+        "    return res\n"
+        "}\n"
+        "\n"
+        "int main(){\n"
+        "    n = 0\n"
+        "    std::cin >> n;\n"
+        "    arr = []\n"
+        "    for(int i = 0; i < n; i++) {\n"
+        "        x = 0\n"
+        "        std::cin >> x;\n"
+        "        arr.append(x)\n"
+        "    }\n"
+        "    tree = [0] * (4 * n)\n"
+        "    build(1, 0, n - 1, arr, tree)\n"
+        "    q = 0\n"
+        "    std::cin >> q;\n"
+        "    for(int i = 0; i < q; i++) {\n"
+        "        op = 0\n"
+        "        std::cin >> op;\n"
+        "        if(op == 1) {\n"
+        "            idx = 0\n"
+        "            val = 0\n"
+        "            std::cin >> idx;\n"
+        "            std::cin >> val;\n"
+        "            update(1, 0, n - 1, idx, val, tree)\n"
+        "        } else {\n"
+        "            l = 0\n"
+        "            r = 0\n"
+        "            std::cin >> l;\n"
+        "            std::cin >> r;\n"
+        "            ans = query(1, 0, n - 1, l, r, tree)\n"
+        "            std::cout << ans;\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+    )
+
+    assert generated.source.startswith("def build(node, l, r, arr, tree):")
+    assert generated.source.count("// 2") == 3
+    assert (
+        _execute(
+            generated,
+            stdin="5\n1 2 3 4 5\n3\n1 2 10\n2 1 5\n2 1 3\n",
+        )
+        == "2116"
+    )
