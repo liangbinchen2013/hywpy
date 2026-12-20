@@ -164,7 +164,8 @@ def test_check_cpp_host_valid(tmp_path, capsys):
 
     out = capsys.readouterr().out
     assert "检查通过" in out
-    assert "嵌入 1 个 Python 代码块" in out
+    assert "C++ 已转译为" in out
+    assert "行 Python" in out
     assert sorted(path.name for path in tmp_path.iterdir()) == ["embed.hywpy"]
 
 
@@ -190,7 +191,7 @@ def test_check_cpp_host_requires_main(tmp_path, capsys):
     assert main(["check", "--host", "cpp", str(source)]) == 1
 
     err = capsys.readouterr().err
-    assert "error[E5001]" in err
+    assert "error[E1003]" in err
     assert "缺少 main()" in err
 
 
@@ -206,7 +207,9 @@ def test_check_uses_hyproj_cpp_host(tmp_path, capsys):
     )
 
     assert main(["check", str(source)]) == 0
-    assert "嵌入 1 个 Python 代码块" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "C++ 已转译为" in out
+    assert "行 Python" in out
 
 
 @requires_gpp
@@ -343,7 +346,6 @@ def test_e2e_run_interpolated_block(tmp_path):
     assert result.stdout.strip() == "50"
 
 
-@requires_gpp
 def test_e2e_cpp_host_run_and_build(tmp_path):
     source = tmp_path / "app.hywpy"
     source.write_text(
@@ -380,12 +382,20 @@ def test_e2e_cpp_host_run_and_build(tmp_path):
 
     assert built.returncode == 0, built.stderr
     assert "已构建" in built.stdout
-    assert "可执行文件" in built.stdout
-    executable = out / f"app{executable_suffix()}"
-    assert executable.is_file()
+    assert "main.py" in built.stdout
+    entry = out / "main.py"
+    assert entry.is_file()
+    assert (out / "main.py.map").is_file()
+    assert not (out / f"app{executable_suffix()}").exists()
+    transpiled = entry.read_text(encoding="utf-8")
+    assert "import sys as _hywpy_sys" in transpiled
+    assert "argc = len(_hywpy_sys.argv)" in transpiled
+    assert "argv = _hywpy_sys.argv" in transpiled
+    assert "describe([3, 1, 4, 1, 5])" in transpiled
+    assert "scale(5)" in transpiled
 
     direct = subprocess.run(
-        [str(executable), "world"],
+        [sys.executable, str(entry), "world"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -423,29 +433,67 @@ int main() {
 """
 
 
-@requires_gpp
 def test_inline_python_def_in_cpp_file_is_autodetected(tmp_path, capsys):
     source = tmp_path / "inline.cpp"
     source.write_text(INLINE_DEF_CPP, encoding="utf-8")
 
     assert main(["check", str(source)]) == 0
-    assert "嵌入 1 个 Python 代码块" in capsys.readouterr().out
+    assert "C++ 已转译为" in capsys.readouterr().out
 
     result = _run_cli(tmp_path, "run", str(source))
     assert result.returncode == 0, result.stderr
     assert result.stdout == "8"
 
 
-@requires_gpp
-def test_check_cpp_host_rejects_invalid_cpp(tmp_path, capsys):
+def test_e2e_cpp_host_transpiles_variables_and_increments(tmp_path, capsys):
+    source = tmp_path / "counter.hywpy"
+    source.write_text(
+        "#include <iostream>\n"
+        "\n"
+        "int main() {\n"
+        "    def add(a, b):\n"
+        "        return a + b\n"
+        "    a = 0\n"
+        "    a++\n"
+        "    a--\n"
+        "    a++\n"
+        "    std::cout << a << std::endl;\n"
+        "    std::cout << add(3, 5) << std::endl;\n"
+        "    return 0;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    assert main(["check", "--host", "cpp", str(source)]) == 0
+    assert "C++ 已转译为" in capsys.readouterr().out
+
+    out = tmp_path / "out"
+    assert main(["build", "--host", "cpp", str(source), "-o", str(out)]) == 0
+    capsys.readouterr()
+    transpiled = (out / "main.py").read_text(encoding="utf-8")
+    assert "def add(a, b):" in transpiled
+    assert "a = 0" in transpiled
+    assert "a += 1" in transpiled
+    assert "a -= 1" in transpiled
+
+    result = _run_cli(tmp_path, "run", "--host", "cpp", str(source))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["1", "8"]
+
+
+def test_check_cpp_host_reports_transpiler_error(tmp_path, capsys):
     source = tmp_path / "broken_cpp.hywpy"
-    source.write_text("int main() { return missing_symbol; }\n", encoding="utf-8")
+    source.write_text(
+        "int main() {\n    if (true) {\n        std::cout << 1;\n    }\n",
+        encoding="utf-8",
+    )
 
     assert main(["check", "--host", "cpp", str(source)]) == 1
 
     err = capsys.readouterr().err
-    assert "error[E5001]" in err
-    assert "missing_symbol" in err
+    assert "error[E1003]" in err
+    assert "缺少匹配的 '}'" in err
+    assert "int main() {" in err
 
 
 def test_python_internal_command_runs_script(tmp_path):

@@ -15,10 +15,10 @@ from pathlib import Path
 from hywpy import __version__
 from hywpy.bridge.binding_gen import render_template
 from hywpy.builder import (
-    build_cpp_executable,
+    build_cpp_transpiled,
     build_module,
     build_native_cpp,
-    check_cpp_host,
+    check_cpp_transpiled,
     check_module,
     check_native_cpp,
     prepare_pure_python,
@@ -143,9 +143,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"检查通过: {source}")
         return 0
     if kind == "hybrid-cpp":
-        result = check_cpp_host(source, config=config, verify_cpp=True)
-        count = len(result.module.blocks_for("python")) + len(result.embed.inline_functions)
-        print(f"检查通过: {source}（嵌入 {count} 个 Python 代码块）")
+        result = check_cpp_transpiled(source)
+        line_count = len(result.generated.line_map)
+        print(f"检查通过: {source}（C++ 已转译为 {line_count} 行 Python）")
         return 0
     if kind == "pure-cpp":
         check_native_cpp(source, config=config)
@@ -335,18 +335,18 @@ def _build_target(
             exported_names=(),
         )
     if kind == "hybrid-cpp":
-        cpp_result = build_cpp_executable(
+        transpiled = build_cpp_transpiled(
             source,
             output_dir=out_dir,
             config=config,
             cache_dir=cache_dir,
         )
         return _BuiltTarget(
-            entry_path=None,
-            source_map_path=None,
-            generated=None,
+            entry_path=transpiled.entry_path,
+            source_map_path=transpiled.source_map_path,
+            generated=transpiled.generated,
             extension_path=None,
-            executable_path=cpp_result.executable_path,
+            executable_path=None,
             exported_names=(),
         )
     if kind == "pure-cpp":
