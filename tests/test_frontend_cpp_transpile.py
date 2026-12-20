@@ -688,3 +688,41 @@ def test_transpile_user_segment_tree_program_end_to_end() -> None:
         )
         == "2116"
     )
+
+
+def test_transpile_functions_globalize_mutated_top_level_variables() -> None:
+    generated = _transpile(
+        "#include <iostream>\n"
+        "int total = 0;\n"
+        "int bump(int x) {\n"
+        "    total = total + x;\n"
+        "    return total;\n"
+        "}\n"
+        "int main() {\n"
+        '    std::cout << bump(2) << " " << bump(3) << std::endl;\n'
+        "    return 0;\n"
+        "}\n"
+    )
+
+    assert "def bump(x):\n    global total\n    total = total + x\n" in generated.source
+    assert _execute(generated) == "2 5\n"
+
+
+def test_transpile_functions_keep_parameters_and_locals_local() -> None:
+    generated = _transpile(
+        "#include <iostream>\n"
+        "int value = 10;\n"
+        "int same(int value) {\n"
+        "    value = value + 1;\n"
+        "    local = value * 2;\n"
+        "    return local;\n"
+        "}\n"
+        "int main() {\n"
+        '    std::cout << same(2) << ":" << value << std::endl;\n'
+        "    return 0;\n"
+        "}\n"
+    )
+
+    assert "global value" not in generated.source
+    assert "global local" not in generated.source
+    assert _execute(generated) == "6:10\n"

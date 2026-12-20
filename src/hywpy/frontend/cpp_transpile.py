@@ -23,6 +23,7 @@ translated either raises ``E1003`` or fails the generated Python syntax check
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -594,9 +595,72 @@ class _Transpiler:
             for orig_line, text in raw.lines:
                 self._out.append(_OutLine(text=text, orig_line=orig_line, level=0, raw=True))
 
+    def _inject_function_globals(self) -> None:
+        """Declare top-level variables mutated by generated C++-style functions.
+
+        Python treats names assigned inside ``def`` as local unless declared
+        ``global``. In the C++-style transpiler dialect, assignments in a
+        function to a variable initialized at the module top level refer to that
+        global variable (for example ``edge_cnt = edge_cnt + 1`` in a graph
+        helper). Generated (non-raw) functions therefore receive ``global``
+        declarations for such names, excluding parameters and function-local
+        variables.
+        """
+        ranges: list[tuple[int, int, int]] = []
+        body_indices: set[int] = set()
+        out = self._out
+        for index, item in enumerate(out):
+            if item.raw or item.level != 0 or not item.text.startswith("def "):
+                continue
+            end = len(out)
+            for probe in range(index + 1, len(out)):
+                if out[probe].level <= item.level:
+                    end = probe
+                    break
+            ranges.append((index, end, item.level))
+            body_indices.update(range(index + 1, end))
+
+        global_names: set[str] = set()
+        for index, item in enumerate(out):
+            if index in body_indices or item.raw:
+                continue
+            target = _plain_assignment_target(item.text)
+            if target is not None:
+                global_names.add(target)
+        if not global_names:
+            return
+
+        insertions: list[tuple[int, _OutLine]] = []
+        for header_index, end, level in ranges:
+            header = out[header_index]
+            params = _function_param_names(header.text)
+            names: list[str] = []
+            for item in out[header_index + 1 : end]:
+                if item.raw or item.level <= level:
+                    continue
+                target = _plain_assignment_target(item.text)
+                if target is None or target in params or target not in global_names:
+                    continue
+                if target not in names:
+                    names.append(target)
+            if names:
+                insertions.append(
+                    (
+                        header_index + 1,
+                        _OutLine(
+                            text="global " + ", ".join(names),
+                            orig_line=header.orig_line,
+                            level=level + 1,
+                        ),
+                    )
+                )
+        for position, line in reversed(insertions):
+            out.insert(position, line)
+
     def _render(self) -> GeneratedPython:
         from hywpy.codegen import GeneratedPython
 
+        self._inject_function_globals()
         rendered: list[str] = []
         line_map: list[int] = []
         for item in self._out:
@@ -1236,6 +1300,32 @@ class _Transpiler:
 
 
 # ------------------------------------------------------------------ utilities
+def _plain_assignment_target(text: str) -> str | None:
+    """Return the target name of a plain assignment line, if any."""
+    match = re.match(
+        r"^([A-Za-z_]\w*)\s*(?:\+|-|\*|/|%|<<|>>|&|\||\^)?=(?!=)",
+        text,
+    )
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _function_param_names(header: str) -> set[str]:
+    """Extract parameter names from a generated ``def name(params):`` header."""
+    open_index = header.find("(")
+    close_index = header.rfind(")")
+    if open_index < 0 or close_index <= open_index:
+        return set()
+    params = header[open_index + 1 : close_index]
+    names: set[str] = set()
+    for part in params.split(","):
+        candidate = part.split("=", 1)[0].strip()
+        if _is_identifier(candidate):
+            names.add(candidate)
+    return names
+
+
 def _implicit_break(last: CppToken, next_token: CppToken) -> bool:
     if last.text in {"++", "--"}:
         return True

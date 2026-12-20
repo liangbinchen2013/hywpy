@@ -934,3 +934,31 @@ def test_native_cpp_compile_failure_reports_e5001(tmp_path):
     assert result.returncode == 1
     assert "error[E5001]" in result.stderr
     assert "missing" in result.stderr
+
+
+@requires_gpp
+def test_run_dialect_function_updates_top_level_variable(tmp_path):
+    source = tmp_path / "graph.hywpy"
+    source.write_text(
+        "#include <iostream>\n"
+        "int edge_cnt = 0\n"
+        "head = []\n"
+        "def add_edge(u, v) {\n"
+        "    head.append(-1)\n"
+        "    edge_cnt = edge_cnt + 1\n"
+        '    std::cout << u << "->" << v << ":" << edge_cnt << " "\n'
+        "}\n"
+        "int main() {\n"
+        "    add_edge(1, 2)\n"
+        "    add_edge(2, 3)\n"
+        '    std::cout << "done"\n'
+        "    return 0\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    result = _run_cli(tmp_path, "run", str(source))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "1->2:1 2->3:2 done"
+    assert not (tmp_path / ".hywpycache").exists()
