@@ -7,6 +7,9 @@ Mode detection priority (highest first):
 2. ``.hyproj`` ``mode`` (``cpp`` / ``python``) and ``host`` fields
 3. source file extension (``.cpp`` -> cpp, ``.py`` -> python, ``.hywpy`` ->
    mixed project with ``host`` from config, defaulting to python)
+4. for unpinned ``.hywpy`` mixed files that resolve to python, C++ host
+   features in the file (preprocessor directives, ``main``, ``std::`` ...)
+   switch the host to cpp (see ``hywpy.cli``)
 """
 
 from __future__ import annotations
@@ -68,6 +71,7 @@ class ProjectConfig:
     bridge: BridgeConfig = field(default_factory=BridgeConfig)
     config_path: Path | None = None
     root: Path | None = None
+    host_explicit: bool = False
 
 
 def _config_error(path: Path, message: str) -> HywpyError:
@@ -199,6 +203,7 @@ def load_config(path: str | Path) -> ProjectConfig:
         ),
         config_path=config_path.resolve(),
         root=config_path.resolve().parent,
+        host_explicit="host" in project,
     )
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from hywpy import __version__
 from hywpy.bridge.binding_gen import render_template
+from hywpy.bridge.cpp_scan import _mask_noncode
 from hywpy.builder import (
     build_cpp_transpiled,
     build_module,
@@ -37,6 +38,15 @@ from hywpy.errors import HywpyError
 from hywpy.frontend import has_inline_python_defs
 
 _PYTHON_BLOCK_RE = re.compile(r"(?m)^[ \t]*python[ \t]+(?:'''|\"\"\")")
+_CPP_BLOCK_RE = re.compile(r"(?m)^[ \t]*cpp[ \t]+(?:'''|\"\"\")")
+_CPP_PREPROCESSOR_RE = re.compile(
+    r"(?m)^[ \t]*#[ \t]*(?:include|inc\w*|define|undef|pragma|ifdef|ifndef|if|elif|else|endif"
+    r"|error|warning|line)\b"
+)
+_CPP_MAIN_RE = re.compile(r"\b[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s+main\s*\(")
+_CPP_USING_NAMESPACE_RE = re.compile(r"\busing\s+namespace\s+[A-Za-z_]\w*")
+_CPP_STD_RE = re.compile(r"\bstd\s*::")
+_CPP_STREAM_RE = re.compile(r"\b(?:cout|cin)\s*(?:<<|>>)")
 
 
 @dataclass(frozen=True)
@@ -263,7 +273,22 @@ def _resolve_target(source: Path, cli_host: str | None) -> tuple[ProjectConfig |
     config_path = find_config(source)
     config = load_config(config_path) if config_path is not None else None
     host = resolve_host(source, cli_host=cli_host, config=config)
+    if _should_detect_cpp_host(source, cli_host, config, host) and _looks_like_cpp_host(source):
+        host = "cpp"
     return config, host
+
+
+def _should_detect_cpp_host(
+    source: Path,
+    cli_host: str | None,
+    config: ProjectConfig | None,
+    host: Host,
+) -> bool:
+    if cli_host == "python" or host != "python" or source.suffix.lower() != ".hywpy":
+        return False
+    if config is not None and (config.mode != "mixed" or config.host_explicit):
+        return False
+    return True
 
 
 def _looks_like_hybrid_cpp(source: Path) -> bool:
@@ -272,6 +297,31 @@ def _looks_like_hybrid_cpp(source: Path) -> bool:
     except (OSError, UnicodeDecodeError):
         return False
     return has_inline_python_defs(text) or _PYTHON_BLOCK_RE.search(text) is not None
+
+
+def _looks_like_cpp_host(source: Path) -> bool:
+    """Detect an unpinned C++-host ``.hywpy`` file from its content."""
+    try:
+        text = source.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False
+    if _PYTHON_BLOCK_RE.search(text) is not None:
+        return True
+    if _CPP_BLOCK_RE.search(text) is not None:
+        return False
+    masked = _mask_noncode(text)
+    score = 0
+    if _CPP_MAIN_RE.search(masked) is not None:
+        score += 2
+    if _CPP_USING_NAMESPACE_RE.search(masked) is not None:
+        score += 1
+    if _CPP_STD_RE.search(masked) is not None:
+        score += 1
+    if _CPP_STREAM_RE.search(masked) is not None:
+        score += 1
+    if _CPP_PREPROCESSOR_RE.search(text) is not None:
+        score += 1
+    return score >= 2
 
 
 def _classify(host: Host, source: Path) -> str:

@@ -11,7 +11,7 @@ import pytest
 
 from hywpy import __version__
 from hywpy.backends.cpp_backend import executable_suffix
-from hywpy.cli import _run_process, main
+from hywpy.cli import _looks_like_cpp_host, _resolve_target, _run_process, main
 from hywpy.config import load_config
 
 requires_gpp = pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
@@ -566,3 +566,101 @@ def test_run_process_returns_exit_code_when_not_frozen(monkeypatch):
 
     assert _run_process(["prog"]) == 7
     assert captured == [["prog"]]
+
+
+CPP_LOOKALIKE_HYWP = """\
+#incldue <iostream>
+int main(){
+    a = 0
+    std::cin >> a;
+    a = a + 15
+    std::cout << a;
+}
+"""
+
+
+def test_unpinned_cpp_host_hywpy_is_autodetected(tmp_path, capsys):
+    source = tmp_path / "main.hywpy"
+    source.write_text(CPP_LOOKALIKE_HYWP, encoding="utf-8")
+
+    config, host = _resolve_target(source, None)
+    assert config is None
+    assert host == "cpp"
+    assert _looks_like_cpp_host(source) is True
+
+    assert main(["check", str(source)]) == 0
+    assert "C++ 已转译为" in capsys.readouterr().out
+
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(
+        [sys.executable, "-m", "hywpy", "run", str(source)],
+        input="27\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=tmp_path,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "42"
+
+
+def test_autodetection_ignores_cpp_inside_python_comments_and_strings(tmp_path):
+    source = tmp_path / "script.hywpy"
+    source.write_text(
+        "# include <iostream>\n"
+        "# if only this were C++\n"
+        "def add(a, b):\n"
+        "    return a + b\n"
+        "label = 'int main() { std::cout << x; }'\n"
+        "print(add(1, 2))\n",
+        encoding="utf-8",
+    )
+
+    config, host = _resolve_target(source, None)
+    assert config is None
+    assert host == "python"
+    assert _looks_like_cpp_host(source) is False
+
+
+def test_explicit_host_python_disables_autodetection(tmp_path, capsys):
+    source = tmp_path / "main.hywpy"
+    source.write_text(CPP_LOOKALIKE_HYWP, encoding="utf-8")
+
+    config, host = _resolve_target(source, "python")
+    assert config is None
+    assert host == "python"
+
+    assert main(["check", "--host", "python", str(source)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error[E1002]" in captured.err
+
+
+def test_explicit_python_host_config_disables_autodetection(tmp_path):
+    source = tmp_path / "main.hywpy"
+    source.write_text(CPP_LOOKALIKE_HYWP, encoding="utf-8")
+    (tmp_path / ".hyproj").write_text('[project]\nhost = "python"\n', encoding="utf-8")
+
+    config, host = _resolve_target(source, None)
+    assert config is not None
+    assert config.host_explicit is True
+    assert host == "python"
+
+
+def test_omitted_config_host_still_autodetects_cpp(tmp_path):
+    source = tmp_path / "main.hywpy"
+    source.write_text(CPP_LOOKALIKE_HYWP, encoding="utf-8")
+    (tmp_path / ".hyproj").write_text('[project]\nname = "demo"\n', encoding="utf-8")
+
+    config, host = _resolve_target(source, None)
+    assert config is not None
+    assert config.host_explicit is False
+    assert host == "cpp"
+
+    (tmp_path / ".hyproj").write_text('[project]\nmode = "python"\n', encoding="utf-8")
+    config, host = _resolve_target(source, None)
+    assert config is not None and config.mode == "python"
+    assert host == "python"

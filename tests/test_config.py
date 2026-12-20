@@ -51,6 +51,7 @@ def test_load_full_config(tmp_path: Path) -> None:
     assert cfg.name == "demo"
     assert cfg.mode == "mixed"
     assert cfg.host == "python"
+    assert cfg.host_explicit is True
     assert cfg.cpp.standard == "c++20"
     assert cfg.cpp.compiler == "g++"
     assert cfg.cpp.flags == ("-O2", "-Wall", "-Wextra")
@@ -71,6 +72,7 @@ def test_defaults_when_sections_are_missing(tmp_path: Path) -> None:
     assert cfg.name == tmp_path.name
     assert cfg.mode == "mixed"
     assert cfg.host == "python"
+    assert cfg.host_explicit is False
     assert cfg.cpp.standard == "c++17"
     assert cfg.cpp.compiler == "g++"
     assert cfg.cpp.flags == ("-O2", "-Wall")
