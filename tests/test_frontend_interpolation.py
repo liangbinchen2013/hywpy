@@ -245,3 +245,39 @@ def test_cpp_host_interpolation_reports_e2001_and_e2002() -> None:
     assert error.hint is not None and "C++" in error.hint
     assert error.span is not None
     assert (error.span.file, error.span.line, error.span.column) == ("host.hywpy", 2, 10)
+
+
+def test_cpp_host_collects_untyped_top_level_literals_and_optional_semicolons() -> None:
+    bindings = collect_cpp_bindings(
+        "K = 3\n"
+        'NAME = "hywpy"\n'
+        "FLAG = true\n"
+        "RATE = 1.5\n"
+        "const int N = 5\n"
+        "int main() {\n"
+        "    LOCAL = 99\n"
+        "    return 0;\n"
+        "}\n"
+    )
+
+    assert bindings.literals == {"K": 3, "NAME": "hywpy", "FLAG": True, "RATE": 1.5, "N": 5}
+    assert {"K", "NAME", "FLAG", "RATE", "N"}.issubset(bindings.declared)
+    assert "LOCAL" not in bindings.declared
+
+    computed = collect_cpp_bindings("K = compute()\npython '''\nx = $K\n'''\n")
+    assert "K" in computed.declared
+    assert "K" not in computed.literals
+
+    computed_source = "K = compute()\npython '''\nx = $K\n'''\nint main() { return 0; }\n"
+    computed_module = parse(computed_source, host="cpp")
+    with pytest.raises(HywpyError) as excinfo:
+        interpolate_module(computed_module)
+    assert excinfo.value.code == "E2002"
+
+
+def test_cpp_host_interpolates_untyped_top_level_literal_into_python_block() -> None:
+    source = "K = 3\npython '''\nresult = range($K)\n'''\nint main() { return 0; }\n"
+    module = parse(source, filename="host.hywpy", host="cpp")
+    (block,) = module.blocks
+
+    assert interpolate_module(module) == {block: "\nresult = range(3)\n"}

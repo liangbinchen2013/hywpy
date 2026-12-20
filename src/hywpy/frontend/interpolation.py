@@ -23,6 +23,9 @@ _CPP_DECL_RE = re.compile(
     rf"(?P<type>{_CPP_TYPES})[ \t]+(?P<name>[A-Za-z_]\w*)[ \t]*=",
     re.MULTILINE,
 )
+_UNTYPED_CPP_DECL_RE = re.compile(r"^[ \t]*(?P<name>[A-Za-z_]\w*)[ \t]*=", re.MULTILINE)
+
+
 _CPP_NUMBER_RE = re.compile(
     r"[+-]?(?:0[xX][0-9A-Fa-f]+|(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?)[fFlLuU]*"
 )
@@ -200,6 +203,11 @@ def _parse_cpp_string(code: str, start: int) -> tuple[str, int] | None:
     return None
 
 
+def _cpp_literal_tail_ok(code: str, end: int) -> bool:
+    line_rest = code[end:].split("\n", 1)[0].lstrip(" \t\r")
+    return line_rest == "" or line_rest.startswith((";", "//", "/*"))
+
+
 def _parse_cpp_literal(code: str, start: int, type_name: str) -> tuple[LiteralValue, int] | None:
     """Parse a literal initializer whose declaration type is ``type_name``."""
     index = start
@@ -211,8 +219,7 @@ def _parse_cpp_literal(code: str, start: int, type_name: str) -> tuple[LiteralVa
             if code.startswith(keyword, index) and not code[index + len(keyword) :].startswith(
                 ("_",) + tuple("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
             ):
-                rest = code[index + len(keyword) :].lstrip(" \t\r\n")
-                if rest.startswith(";"):
+                if _cpp_literal_tail_ok(code, index + len(keyword)):
                     return value, index + len(keyword)
         return None
     if normalized in ("std::string", "string"):
@@ -220,7 +227,7 @@ def _parse_cpp_literal(code: str, start: int, type_name: str) -> tuple[LiteralVa
         if parsed is None:
             return None
         value, end = parsed
-        if code[end:].lstrip(" \t\r\n").startswith(";"):
+        if _cpp_literal_tail_ok(code, end):
             return value, end
         return None
     if normalized in ("float", "double") or normalized.endswith(("int", "long", "short")):
@@ -228,8 +235,7 @@ def _parse_cpp_literal(code: str, start: int, type_name: str) -> tuple[LiteralVa
         if match is None:
             return None
         token = match.group(0)
-        rest = code[match.end() :].lstrip(" \t\r\n")
-        if not rest.startswith(";"):
+        if not _cpp_literal_tail_ok(code, match.end()):
             return None
         if normalized in ("float", "double"):
             try:
@@ -244,6 +250,52 @@ def _parse_cpp_literal(code: str, start: int, type_name: str) -> tuple[LiteralVa
         except ValueError:
             return None
     return None
+
+
+def _parse_untyped_cpp_literal(code: str, start: int) -> tuple[LiteralValue, int] | None:
+    index = start
+    while index < len(code) and code[index] in " \t":
+        index += 1
+    if index >= len(code):
+        return None
+    if code.startswith("true", index) and code[index + 4 : index + 5] not in tuple(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    ):
+        if _cpp_literal_tail_ok(code, index + 4):
+            return True, index + 4
+        return None
+    if code.startswith("false", index) and code[index + 5 : index + 6] not in tuple(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    ):
+        if _cpp_literal_tail_ok(code, index + 5):
+            return False, index + 5
+        return None
+    if code[index] == '"':
+        parsed = _parse_cpp_string(code, index)
+        if parsed is None:
+            return None
+        value, end = parsed
+        return (value, end) if _cpp_literal_tail_ok(code, end) else None
+    match = _CPP_NUMBER_RE.match(code, index)
+    if match is None:
+        return None
+    token = match.group(0)
+    if not _cpp_literal_tail_ok(code, match.end()):
+        return None
+    if token.lower().startswith("0x"):
+        try:
+            return int(token.rstrip("uUlL"), 16), match.end()
+        except ValueError:
+            return None
+    if any(char in token for char in ".eE"):
+        try:
+            return float(token.rstrip("fFlL")), match.end()
+        except ValueError:
+            return None
+    try:
+        return int(token.rstrip("uUlL"), 10), match.end()
+    except ValueError:
+        return None
 
 
 def collect_cpp_bindings(source: str) -> HostBindings:
@@ -264,6 +316,21 @@ def collect_cpp_bindings(source: str) -> HostBindings:
             literals.pop(name, None)
         else:
             literals[name] = parsed[0]
+    depth = 0
+    for masked_line, source_line in zip(masked.splitlines(), source.splitlines(), strict=False):
+        if depth == 0:
+            match = _UNTYPED_CPP_DECL_RE.match(masked_line)
+            if match is not None and masked_line[: match.end()].strip().startswith(
+                match.group("name")
+            ):
+                name = match.group("name")
+                declared.add(name)
+                parsed = _parse_untyped_cpp_literal(source_line, match.end())
+                if parsed is None:
+                    literals.pop(name, None)
+                else:
+                    literals[name] = parsed[0]
+        depth += masked_line.count("{") - masked_line.count("}")
     return HostBindings(literals=literals, declared=frozenset(declared))
 
 
