@@ -14,6 +14,7 @@ import pybind11
 
 from hywpy.config import CppConfig
 from hywpy.errors import HywpyError
+from hywpy.toolchain import bundled_python_include_dir, ensure_bundled_toolchain
 
 COMPILER_HINT = "请安装 g++ 并加入 PATH，或在 .hyproj 的 [cpp] compiler 中指定编译器路径"
 
@@ -60,7 +61,13 @@ def _include_flags(
     python_include: str | None,
 ) -> list[str]:
     include = pybind11.get_include() if pybind11_include is None else pybind11_include
-    python_inc = sysconfig.get_path("include") if python_include is None else python_include
+    if python_include is not None:
+        python_inc = python_include
+    else:
+        bundled_include = bundled_python_include_dir()
+        python_inc = (
+            str(bundled_include) if bundled_include is not None else sysconfig.get_path("include")
+        )
     flags = ["-I", include, "-I", python_inc]
     for include_dir in cpp_config.includes:
         path = Path(include_dir)
@@ -241,6 +248,7 @@ def check_cpp_source(
 
 
 def _require_compiler(cpp_config: CppConfig) -> str:
+    ensure_bundled_toolchain()
     compiler = shutil.which(cpp_config.compiler)
     if compiler is None:
         raise HywpyError(
