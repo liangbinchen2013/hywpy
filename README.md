@@ -414,7 +414,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
 ```
 
 - 测试包括前端解析/插值/内联 `def` 提取、C++ 宿主 → Python 转译（变量/自增自减/控制流/函数/输入输出/大括号 `def`、`//` floor 除法/错误行号映射）、类型编组、绑定生成、g++ 真实编译导入扩展、原生嵌入生成器回归、`compile` 生成 C++ 可执行文件与便携 Python 运行时、`run` 清理缓存目录、冻结运行时引导（标准库/Tcl 懒解压、预加载包重定向）、内置 g++ 工具链解压缓存、缓存命中与端到端 `hywpy run` 子进程测试；没有 g++ 的环境会自动跳过编译类用例。
-- 当前共 415 个测试，整体行覆盖率约 90%（目标 ≥ 80%）。
+- 当前共 418 个测试，整体行覆盖率约 90%（目标 ≥ 80%）。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 会把它精简打包；也可用 `-Gpp <路径>` 指定）。
 
 ## Git 提交约定
