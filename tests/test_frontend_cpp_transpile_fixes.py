@@ -264,3 +264,29 @@ def test_unsupported_cpp_constructs_report_e1003(keyword: str, fragment: str) ->
 
     assert excinfo.value.code == "E1003"
     assert fragment in excinfo.value.message
+
+
+def test_unmatched_parenthesis_before_closing_brace_reports_bracket_error() -> None:
+    with pytest.raises(HywpyError) as excinfo:
+        _transpile("int main() {\n    if (a > 0) {\n        b = (1 + }\n    return 0;\n}\n")
+
+    error = excinfo.value
+    assert error.code == "E1003"
+    assert "圆括号 '(' 未闭合" in error.message
+    assert "遇到 '}'" in error.message
+    assert error.span is not None
+    assert error.span.line == 3
+    assert error.span.column == 13
+    assert error.hint is not None and "是否成对" in error.hint
+
+
+def test_unmatched_parenthesis_at_end_of_statement_reports_bracket_error() -> None:
+    with pytest.raises(HywpyError) as excinfo:
+        _transpile("int main() {\n    std::cout << (1 + 2;\n}\n")
+
+    error = excinfo.value
+    assert error.code == "E1003"
+    assert "圆括号 '(' 未闭合" in error.message
+    assert error.span is not None
+    assert error.span.line == 2
+    assert error.span.column == 18

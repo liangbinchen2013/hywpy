@@ -1374,32 +1374,65 @@ class _Transpiler:
 
     def _collect_simple_tokens(self) -> list[CppToken]:
         collected: list[CppToken] = []
-        depth = 0
+        openers: list[tuple[str, CppToken]] = []
         last: CppToken | None = None
+        matching = {"(": ")", "[": "]", "{": "}"}
+        closing = {")": "(", "]": "[", "}": "{"}
         while not self._at_end():
             token = self._peek()
             text = token.text
-            if text in {")", "]", "}"}:
-                if depth == 0:
-                    break
-                depth -= 1
+            if text in closing:
+                if not openers:
+                    if text == "}":
+                        break
+                    raise self._error(
+                        token,
+                        f"多余的 '{text}'",
+                        hint="请检查圆括号 '()'、方括号 '[]' 和大括号 '{}' 是否成对",
+                    )
+                opener_text, opener_token = openers[-1]
+                if matching[opener_text] != text:
+                    kind = (
+                        "圆括号"
+                        if opener_text == "("
+                        else "方括号"
+                        if opener_text == "["
+                        else "大括号"
+                    )
+                    raise self._error(
+                        opener_token,
+                        f"括号不匹配：{kind} '{opener_text}' 未闭合，遇到 '{text}'",
+                        hint=(
+                            f"请检查 '{opener_text}' 与 '{matching[opener_text]}' 是否成对，"
+                            f"或 '{text}' 是否多余"
+                        ),
+                    )
+                openers.pop()
                 collected.append(self._advance())
                 last = token
                 continue
-            if depth == 0 and text == ";":
+            if not openers and text == ";":
                 self._advance()
                 break
             if (
-                depth == 0
+                not openers
                 and last is not None
                 and token.line > last.line
                 and _implicit_break(last, token)
             ):
                 break
-            if text in {"(", "[", "{"}:
-                depth += 1
+            if text in matching:
+                openers.append((text, token))
             collected.append(self._advance())
             last = token
+        if openers:
+            opener_text, opener_token = openers[-1]
+            kind = "圆括号" if opener_text == "(" else "方括号" if opener_text == "[" else "大括号"
+            raise self._error(
+                opener_token,
+                f"括号不匹配：{kind} '{opener_text}' 未闭合",
+                hint=f"请检查 '{opener_text}' 与 '{matching[opener_text]}' 是否成对",
+            )
         return collected
 
     # ------------------------------------------------------------- statements
