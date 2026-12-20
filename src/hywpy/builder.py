@@ -19,6 +19,7 @@ from hywpy.backends.cpp_backend import (
 )
 from hywpy.bridge.binding_gen import BindingResult, generate_bindings
 from hywpy.bridge.embed_gen import EmbedResult, generate_embedded_executable
+from hywpy.bridge.script_embed_gen import generate_script_executable
 from hywpy.cache import compute_cache_key, restore_build, store_build
 from hywpy.codegen import GeneratedPython, dump_source_map, generate_python_entry
 from hywpy.config import ProjectConfig
@@ -28,6 +29,7 @@ from hywpy.frontend.cpp_transpile import transpile_cpp_host
 from hywpy.frontend.inline_python import InlinePythonFunction
 from hywpy.frontend.interpolation import interpolate_module
 from hywpy.frontend.parser import parse_file
+from hywpy.runtime_bundle import stage_python_runtime
 
 ENTRY_FILENAME = "main.py"
 SOURCE_MAP_FILENAME = "main.py.map"
@@ -105,6 +107,21 @@ class CppTranspileBuildResult:
     entry_path: Path
     source_map_path: Path
     generated: GeneratedPython
+    cache_hit: bool
+    cache_key: str | None
+    check: CppTranspileCheckResult | None = None
+
+
+@dataclass(frozen=True)
+class CppCompileResult:
+    """Executable compiled from a C++-host module transpiled to Python."""
+
+    source_path: Path
+    output_dir: Path
+    executable_path: Path
+    cpp_source_path: Path
+    generated: GeneratedPython
+    compiled: ExecutableResult | None
     cache_hit: bool
     cache_key: str | None
     check: CppTranspileCheckResult | None = None
@@ -289,6 +306,74 @@ def build_cpp_transpiled(
     )
     if cache_dir is not None and cache_key is not None:
         _store_cached_transpiled_build(Path(cache_dir), cache_key, result)
+    return result
+
+
+def compile_cpp_transpiled(
+    source_path: str | Path,
+    *,
+    output_dir: str | Path,
+    config: ProjectConfig | None = None,
+    cache_dir: str | Path | None = None,
+) -> CppCompileResult:
+    """Compile a transpiled C++-host module into a C++ executable.
+
+    The generated executable embeds CPython and runs the transpiled Python
+    script, so its behavior matches :func:`build_cpp_transpiled` while being
+    launched as a native ``.exe``.
+    """
+    path = Path(source_path)
+    out_dir = Path(output_dir)
+    source_bytes = _read_source_bytes(path)
+    base_dir = (
+        config.root if config is not None and config.root is not None else path.resolve().parent
+    )
+    program_name = path.stem or "hywpy_program"
+    cache_key: str | None = None
+    if cache_dir is not None:
+        cache_root = Path(cache_dir)
+        cache_key = compute_cache_key(
+            source_path=path,
+            source_bytes=source_bytes,
+            config=config,
+            base_dir=base_dir,
+            module_name=program_name,
+            host="cpp-compile",
+        )
+        cached = _restore_cached_cpp_compile(
+            cache_root,
+            cache_key,
+            out_dir,
+            path,
+            program_name,
+        )
+        if cached is not None:
+            stage_python_runtime(out_dir)
+            return cached
+
+    check = check_cpp_transpiled(path)
+    embed = generate_script_executable(check.generated.source)
+    compiled = compile_executable(
+        embed.cpp_source,
+        program_name=program_name,
+        output_dir=out_dir,
+        cpp=config.cpp if config is not None else None,
+        base_dir=base_dir,
+    )
+    result = CppCompileResult(
+        source_path=path,
+        output_dir=out_dir,
+        executable_path=compiled.output_path,
+        cpp_source_path=compiled.source_path,
+        generated=check.generated,
+        compiled=compiled,
+        cache_hit=False,
+        cache_key=cache_key,
+        check=check,
+    )
+    if cache_dir is not None and cache_key is not None:
+        _store_cached_cpp_compile(Path(cache_dir), cache_key, result)
+    stage_python_runtime(out_dir)
     return result
 
 
@@ -762,6 +847,69 @@ def _restore_cached_cpp_build(
     )
 
 
+def _store_cached_cpp_compile(
+    cache_root: Path,
+    key: str,
+    result: CppCompileResult,
+) -> None:
+    store_build(
+        cache_root,
+        key,
+        files={
+            result.cpp_source_path.name: result.cpp_source_path,
+            result.executable_path.name: result.executable_path,
+        },
+        manifest={
+            "hywpy": __version__,
+            "host": "cpp-compile",
+            "executable": result.executable_path.name,
+            "source": result.generated.source,
+            "lines": list(result.generated.line_map),
+        },
+    )
+
+
+def _restore_cached_cpp_compile(
+    cache_root: Path,
+    key: str,
+    out_dir: Path,
+    source_path: Path,
+    program_name: str,
+) -> CppCompileResult | None:
+    manifest = restore_build(cache_root, key, out_dir)
+    if manifest is None or manifest.get("host") != "cpp-compile":
+        return None
+    executable_name = manifest.get("executable")
+    source = manifest.get("source")
+    lines = manifest.get("lines")
+    if (
+        not isinstance(executable_name, str)
+        or not executable_name
+        or not isinstance(source, str)
+        or not isinstance(lines, list)
+    ):
+        return None
+    try:
+        line_map = tuple(int(item) for item in lines)
+    except (TypeError, ValueError):
+        return None
+    executable_path = out_dir / executable_name
+    cpp_source_path = out_dir / f"{program_name}.cpp"
+    if not executable_path.is_file() or not cpp_source_path.is_file():
+        return None
+    return CppCompileResult(
+        source_path=source_path,
+        output_dir=out_dir,
+        executable_path=executable_path,
+        cpp_source_path=cpp_source_path,
+        generated=GeneratedPython(source=source, line_map=line_map, imported_names=()),
+        compiled=None,
+        cache_hit=True,
+        cache_key=key,
+        check=None,
+    )
+
+
 def _store_cached_native_build(cache_root: Path, key: str, result: NativeBuildResult) -> None:
     store_build(
         cache_root,
@@ -808,6 +956,7 @@ __all__ = [
     "CheckResult",
     "CppBuildResult",
     "CppCheckResult",
+    "CppCompileResult",
     "CppTranspileBuildResult",
     "CppTranspileCheckResult",
     "NativeBuildResult",
@@ -820,6 +969,7 @@ __all__ = [
     "check_cpp_transpiled",
     "check_module",
     "check_native_cpp",
+    "compile_cpp_transpiled",
     "prepare_pure_python",
     "read_python_source",
     "validate_python_entry",

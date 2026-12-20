@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from hywpy.builder import build_cpp_transpiled, check_cpp_transpiled
+from hywpy.builder import (
+    build_cpp_transpiled,
+    check_cpp_transpiled,
+    compile_cpp_transpiled,
+)
 from hywpy.config import CppConfig, ProjectConfig
 from hywpy.errors import HywpyError
 
@@ -264,3 +270,175 @@ def test_build_cpp_transpiled_cache_key_includes_config(tmp_path: Path) -> None:
 
     assert first.cache_key != second.cache_key
     assert second.cache_hit is False
+
+
+def _run_exe(executable: Path, *args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(executable), *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_compile_cpp_transpiled_embeds_script_and_runs(tmp_path: Path) -> None:
+    source = _write(tmp_path, "counter.hywpy", SIMPLE_SOURCE)
+    out = tmp_path / "artifacts"
+
+    result = compile_cpp_transpiled(source, output_dir=out)
+
+    assert result.compiled is not None
+    assert result.executable_path.is_file()
+    assert result.cpp_source_path == out / "counter.cpp"
+    assert "py::exec(" in result.cpp_source_path.read_text(encoding="utf-8")
+    assert "a = 0" in result.generated.source
+    assert "a += 1" in result.generated.source
+    completed = _run_exe(result.executable_path)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "2\n"
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_compile_cpp_transpiled_handles_stdin_and_arguments(tmp_path: Path) -> None:
+    source = _write(
+        tmp_path,
+        "io.hywpy",
+        "#include <iostream>\n"
+        "int main(int argc, char** argv) {\n"
+        "    int a = 0;\n"
+        "    std::string word;\n"
+        "    std::cin >> a >> word;\n"
+        '    std::cout << word << ":" << a << ":" << argc << std::endl;\n'
+        "    return 0;\n"
+        "}\n",
+    )
+    result = compile_cpp_transpiled(source, output_dir=tmp_path / "out")
+
+    completed = _run_exe(result.executable_path, "arg", stdin="7 hello\n")
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "hello:7:2\n"
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_compile_cpp_transpiled_uses_cache_and_invalidates_on_change(tmp_path: Path) -> None:
+    source = _write(tmp_path, "counter.hywpy", SIMPLE_SOURCE)
+    cache = tmp_path / ".hywpycache"
+
+    first = compile_cpp_transpiled(source, output_dir=tmp_path / "out1", cache_dir=cache)
+    assert first.cache_hit is False
+    assert first.cache_key is not None
+    assert first.executable_path.is_file()
+
+    second = compile_cpp_transpiled(source, output_dir=tmp_path / "out2", cache_dir=cache)
+    assert second.cache_hit is True
+    assert second.cache_key == first.cache_key
+    assert second.compiled is None
+    assert second.check is None
+    assert second.executable_path.is_file()
+    assert _run_exe(second.executable_path).stdout == "2\n"
+
+    source.write_text(SIMPLE_SOURCE.replace("a++\n    a++", "a += 5"), encoding="utf-8")
+    third = compile_cpp_transpiled(source, output_dir=tmp_path / "out3", cache_dir=cache)
+    assert third.cache_hit is False
+    assert third.cache_key != second.cache_key
+    assert _run_exe(third.executable_path).stdout == "5\n"
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_compile_cpp_transpiled_recovers_from_missing_cached_artifacts(tmp_path: Path) -> None:
+    source = _write(tmp_path, "counter.hywpy", SIMPLE_SOURCE)
+    cache = tmp_path / ".hywpycache"
+    first = compile_cpp_transpiled(source, output_dir=tmp_path / "out1", cache_dir=cache)
+    assert first.cache_key is not None
+    (cache / first.cache_key / first.executable_path.name).unlink()
+
+    second = compile_cpp_transpiled(source, output_dir=tmp_path / "out2", cache_dir=cache)
+
+    assert second.cache_hit is False
+    assert second.check is not None
+    assert _run_exe(second.executable_path).stdout == "2\n"
+
+
+def test_compile_cpp_transpiled_validates_python_before_compiling(tmp_path: Path) -> None:
+    source = _write(
+        tmp_path,
+        "bad.hywpy",
+        "int main() {\n    def add(a, b):\n        return a +\n    return 0;\n}\n",
+    )
+    out = tmp_path / "out"
+
+    with pytest.raises(HywpyError) as excinfo:
+        compile_cpp_transpiled(source, output_dir=out)
+
+    assert excinfo.value.code == "E1002"
+    assert not out.exists()
+
+
+def test_compile_cpp_transpiled_stages_portable_python_runtime(tmp_path: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("portable Windows runtime layout is Windows-specific")
+    source = _write(tmp_path, "counter.hywpy", SIMPLE_SOURCE)
+    out = tmp_path / "out"
+
+    result = compile_cpp_transpiled(source, output_dir=out)
+
+    tag = f"{sys.version_info.major}{sys.version_info.minor}"
+    assert (out / f"python{tag}.dll").is_file()
+    assert (out / f"python{tag}.zip").is_file()
+    assert (out / f"python{tag}._pth").read_text(encoding="ascii") == (
+        f"python{tag}.zip\n.\nDLLs\n"
+    )
+    assert (out / "DLLs").is_dir()
+    assert _run_exe(result.executable_path).stdout == "2\n"
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_compile_cpp_transpiled_propagates_exit_code_and_arguments(tmp_path: Path) -> None:
+    source = _write(
+        tmp_path,
+        "exit.hywpy",
+        "#include <iostream>\n"
+        "int main(int argc, char** argv) {\n"
+        "    std::cout << argv[1] << std::endl;\n"
+        "    return 3;\n"
+        "}\n",
+    )
+    result = compile_cpp_transpiled(source, output_dir=tmp_path / "out")
+
+    completed = _run_exe(result.executable_path, "hello")
+
+    assert completed.returncode == 3
+    assert completed.stdout == "hello\n"
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ not available")
+def test_compiled_exe_runs_without_python_on_path(tmp_path: Path) -> None:
+    if sys.platform != "win32":
+        pytest.skip("portable Windows runtime layout is Windows-specific")
+    source = _write(tmp_path, "counter.hywpy", SIMPLE_SOURCE)
+    result = compile_cpp_transpiled(source, output_dir=tmp_path / "out")
+    windows = os.environ.get("SystemRoot", r"C:\Windows")
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key.upper() not in {"PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"}
+    }
+    env["PATH"] = os.pathsep.join([os.path.join(windows, "System32"), windows])
+
+    completed = subprocess.run(
+        [str(result.executable_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        env=env,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout == "2\n"
