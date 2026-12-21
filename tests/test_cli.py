@@ -190,15 +190,14 @@ def test_check_cpp_host_reports_python_syntax_error(tmp_path, capsys):
     assert f"  --> {source}:2:" in captured.err
 
 
-def test_check_cpp_host_requires_main(tmp_path, capsys):
+def test_check_cpp_host_without_main_is_valid(tmp_path, capsys):
     source = tmp_path / "nomain.hywpy"
     source.write_text("python '''\nprint('x')\n'''\nint helper() { return 0; }\n", encoding="utf-8")
 
-    assert main(["check", "--host", "cpp", str(source)]) == 1
-
-    err = capsys.readouterr().err
-    assert "error[E1003]" in err
-    assert "缺少 main()" in err
+    assert main(["check", "--host", "cpp", str(source)]) == 0
+    out = capsys.readouterr().out
+    assert "检查通过" in out
+    assert "C++ 已转译为" in out
 
 
 def test_check_uses_hyproj_cpp_host(tmp_path, capsys):
@@ -1038,7 +1037,7 @@ def test_run_dialect_runtime_error_is_friendly_and_cleans_cache(tmp_path):
     assert not (tmp_path / ".hywpycache").exists()
 
 
-def test_empty_or_include_only_unpinned_hywpy_reports_missing_main(tmp_path, capsys):
+def test_empty_or_include_only_unpinned_hywpy_is_valid_empty_script(tmp_path, capsys):
     for name, content in (
         ("empty.hywpy", ""),
         ("only_include.hywpy", "#include <iostream>\n"),
@@ -1046,15 +1045,14 @@ def test_empty_or_include_only_unpinned_hywpy_reports_missing_main(tmp_path, cap
         source = tmp_path / name
         source.write_text(content, encoding="utf-8")
 
-        assert main(["check", str(source)]) == 1
-        err = capsys.readouterr().err
-        assert "error[E1003]" in err
-        assert "缺少 main()" in err
+        assert main(["check", str(source)]) == 0
+        out = capsys.readouterr().out
+        assert "检查通过" in out
 
         result = _run_cli(tmp_path, "run", str(source))
-        assert result.returncode == 1
-        assert "error[E1003]" in result.stderr
-        assert "缺少 main()" in result.stderr
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == ""
+        assert not (tmp_path / ".hywpycache").exists()
 
 
 def test_unmatched_parenthesis_diagnostic_distinguishes_bracket_types(tmp_path):

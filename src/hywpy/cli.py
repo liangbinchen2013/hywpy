@@ -59,6 +59,14 @@ _CPP_MAIN_RE = re.compile(r"\b[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s+main\s*\("
 _CPP_USING_NAMESPACE_RE = re.compile(r"\busing\s+namespace\s+[A-Za-z_]\w*")
 _CPP_STD_RE = re.compile(r"\bstd\s*::")
 _CPP_STREAM_RE = re.compile(r"\b(?:cout|cin)\s*(?:<<|>>)")
+_CPP_INCDEC_RE = re.compile(r"\+\+|--")
+_CPP_TYPE_DECL_RE = re.compile(
+    r"(?m)^[ \t]*(?:const\s+|constexpr\s+|static\s+)*"
+    r"(?:int|long(?:\s+long)?|short|unsigned(?:\s+int)?|signed(?:\s+int)?|double|float|bool"
+    r"|char|auto|std\s*::\s*(?:string|vector|map|set|deque|queue|stack|priority_queue|pair))"
+    r"\b(?=\s+[A-Za-z_]\w*)"
+)
+_CPP_CLASS_STRUCT_RE = re.compile(r"\b(?:class|struct)\s+[A-Za-z_]\w*\s*\{")
 _BRACED_DEF_RE = re.compile(r"(?m)^[ \t]*def[ \t]+[A-Za-z_]\w*[ \t]*\([^\n)]*\)[ \t]*\{")
 _PY_LIST_ASSIGN_RE = re.compile(r"(?m)^[ \t]*[A-Za-z_]\w*(?:\[[^\]]*\])?[ \t]*=[ \t]*\[")
 _PY_COLON_BLOCK_RE = re.compile(
@@ -411,20 +419,25 @@ def _looks_like_cpp_host(source: Path) -> bool:
         return True
     masked = _mask_noncode(text)
     if source.suffix.lower() == ".hywpy" and (not text.strip() or not tokenize_cpp(text)):
-        # Empty files and files containing only preprocessing directives have
-        # no Python-host statements either; treat them as C++ hosts so the
-        # transpiler reports the missing ``main()`` instead of exiting silently.
+        # Empty files and files containing only preprocessing directives are
+        # valid headerless/mainless scripts via the transpiler.
         if not text.strip() or _CPP_PREPROCESSOR_RE.search(text) is not None:
             return True
+    if _CPP_CLASS_STRUCT_RE.search(masked) is not None:
+        return True
+    if _CPP_INCDEC_RE.search(masked) is not None:
+        return True
+    if _CPP_TYPE_DECL_RE.search(masked) is not None:
+        return True
+    if _CPP_USING_NAMESPACE_RE.search(masked) is not None:
+        return True
     score = 0
     if _CPP_MAIN_RE.search(masked) is not None:
         score += 2
-    if _CPP_USING_NAMESPACE_RE.search(masked) is not None:
-        score += 1
     if _CPP_STD_RE.search(masked) is not None:
         score += 1
     if _CPP_STREAM_RE.search(masked) is not None:
-        score += 1
+        score += 2
     if _CPP_PREPROCESSOR_RE.search(text) is not None:
         score += 1
     return score >= 2

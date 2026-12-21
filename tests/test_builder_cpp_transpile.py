@@ -62,18 +62,17 @@ def test_check_cpp_transpiled_returns_generated_without_artifacts(tmp_path: Path
     assert sorted(path.name for path in tmp_path.iterdir()) == ["counter.hywpy"]
 
 
-def test_check_cpp_transpiled_missing_main_raises_e1003(tmp_path: Path) -> None:
+def test_check_cpp_transpiled_accepts_mainless_script(tmp_path: Path) -> None:
     source = _write(
         tmp_path,
         "nomain.hywpy",
         "python '''\nprint('hi')\n'''\nint helper() { return 1; }\n",
     )
 
-    with pytest.raises(HywpyError) as excinfo:
-        check_cpp_transpiled(source)
+    result = check_cpp_transpiled(source)
 
-    assert excinfo.value.code == "E1003"
-    assert "缺少 main()" in excinfo.value.message
+    assert "print('hi')" in result.generated.source
+    assert "def helper():" in result.generated.source
 
 
 def test_check_cpp_transpiled_maps_inline_def_syntax_error(tmp_path: Path) -> None:
