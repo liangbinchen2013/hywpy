@@ -63,7 +63,10 @@ _CPP_INCDEC_RE = re.compile(r"\+\+|--")
 _CPP_TYPE_DECL_RE = re.compile(
     r"(?m)^[ \t]*(?:const\s+|constexpr\s+|static\s+)*"
     r"(?:int|long(?:\s+long)?|short|unsigned(?:\s+int)?|signed(?:\s+int)?|double|float|bool"
-    r"|char|auto|std\s*::\s*(?:string|vector|map|set|deque|queue|stack|priority_queue|pair))"
+    r"|char|auto|size_t|FILE|ifstream|ofstream|fstream|stringstream|istringstream|ostringstream"
+    r"|mt19937|bitset|queue|stack|priority_queue|deque|multiset|unordered_map|unordered_set"
+    r"|std\s*::\s*(?:string|vector|map|set|deque|queue|stack|priority_queue|pair|ifstream|ofstream"
+    r"|fstream|stringstream|bitset|multiset|unordered_map|unordered_set))"
     r"\b(?=\s+[A-Za-z_]\w*)"
 )
 _CPP_CLASS_STRUCT_RE = re.compile(r"\b(?:class|struct)\s+[A-Za-z_]\w*\s*\{")
@@ -73,6 +76,10 @@ _PY_COLON_BLOCK_RE = re.compile(
     r"(?m)^[ \t]*(?:if|elif|else|for|while|with|try|except|finally)[^\n]*:\s*(?:#.*)?$"
 )
 _PY_LITERAL_RE = re.compile(r"\b(?:True|False|None)\b")
+_CPP_IO_CALL_RE = re.compile(
+    r"\b(?:freopen|fopen|ifstream|ofstream|fstream|stringstream|printf|scanf|Sleep|sleep_for"
+    r"|this_thread|chrono|std\s*::\s*(?:gcd|lcm|sort|reverse|lower_bound|upper_bound))\b"
+)
 _CPP_INCLUDE_RE = re.compile(r"(?m)^[ \t]*#[ \t]*(?:include|import|inc\w*)\b")
 
 
@@ -439,6 +446,8 @@ def _looks_like_cpp_host(source: Path) -> bool:
     if _CPP_STREAM_RE.search(masked) is not None:
         score += 2
     if _CPP_PREPROCESSOR_RE.search(text) is not None:
+        score += 1
+    if _CPP_IO_CALL_RE.search(masked) is not None:
         score += 1
     return score >= 2
 
