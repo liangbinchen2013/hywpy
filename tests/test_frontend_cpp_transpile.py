@@ -492,14 +492,21 @@ def test_transpile_unclosed_brace_reports_opening_span() -> None:
     assert error.span.source_line == "int main() {"
 
 
-def test_transpile_unsupported_do_while_raises_e1003() -> None:
-    with pytest.raises(HywpyError) as excinfo:
-        _transpile("int main() {\n    do { } while (true);\n}\n")
+def test_transpile_do_while_loop_runs_body_before_condition() -> None:
+    generated = _transpile(
+        "int main() {\n"
+        "    int i = 0;\n"
+        "    int total = 0;\n"
+        "    do {\n"
+        "        total += i;\n"
+        "        i++;\n"
+        "    } while (i < 4);\n"
+        '    std::cout << total << " " << i << std::endl;\n'
+        "    return 0;\n"
+        "}\n"
+    )
 
-    assert excinfo.value.code == "E1003"
-    assert "do...while" in excinfo.value.message
-    assert excinfo.value.span is not None
-    assert excinfo.value.span.line == 2
+    assert _execute(generated) == "6 4\n"
 
 
 def test_transpile_control_statement_requires_parentheses() -> None:

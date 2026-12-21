@@ -377,12 +377,8 @@ def test_python_comments_in_inline_def_are_not_scanned_for_interpolation() -> No
     assert _execute(generated) == "1\n"
 
 
-def test_enum_and_union_report_e1003() -> None:
-    for keyword, body in (
-        ("enum", "enum Color { RED, GREEN };"),
-        ("union", "union U { int a; float b; };"),
-    ):
-        with pytest.raises(HywpyError) as excinfo:
-            _transpile(f"int main() {{\n    {body}\n    return 0;\n}}\n")
-        assert excinfo.value.code == "E1003"
-        assert keyword in excinfo.value.message
+def test_union_reports_e1003() -> None:
+    with pytest.raises(HywpyError) as excinfo:
+        _transpile("int main() {\n    union U { int a; float b; };\n    return 0;\n}\n")
+    assert excinfo.value.code == "E1003"
+    assert "union" in excinfo.value.message

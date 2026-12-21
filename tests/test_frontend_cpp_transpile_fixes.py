@@ -249,16 +249,15 @@ def test_argv_zero_uses_source_filename() -> None:
 
 @pytest.mark.parametrize(
     ("keyword", "fragment"),
-    [("typedef", "typedef"), ("switch", "switch"), ("template", "template")],
+    [("union", "union"), ("template", "template"), ("namespace", "namespace")],
 )
 def test_unsupported_cpp_constructs_report_e1003(keyword: str, fragment: str) -> None:
-    body = (
-        "typedef long long ll;\nint main() { return 0; }"
-        if keyword == "typedef"
-        else "int main() { switch (1) { case 1: break; } return 0; }"
-        if keyword == "switch"
-        else "template <typename T> T id(T x) { return x; } int main() { return 0; }"
-    )
+    if keyword == "union":
+        body = "union U { int a; float b; };\nint main() { return 0; }"
+    elif keyword == "namespace":
+        body = "namespace ns { int x = 1; }\nint main() { return 0; }"
+    else:
+        body = "template <typename T> T id(T x) { return x; } int main() { return 0; }"
     with pytest.raises(HywpyError) as excinfo:
         _transpile("#include <iostream>\n" + body)
 
