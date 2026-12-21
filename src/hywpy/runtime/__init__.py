@@ -1,10 +1,20 @@
-"""hywpy runtime helpers."""
+"""hywpy runtime helpers.
 
+All helpers live in :mod:`hywpy.runtime.io` so compiled executables can embed
+that single module.  New helpers are exposed lazily through ``__getattr__``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import hywpy.runtime.io as _io
 from hywpy.runtime.io import (
     _Cin,
     _Cout,
     _CppChar,
     _CppMap,
+    _CppPair,
     _CppSet,
     _CppString,
     _CppVector,
@@ -30,11 +40,20 @@ from hywpy.runtime.io import (
     flush,
 )
 
+
+def __getattr__(name: str) -> Any:
+    try:
+        return getattr(_io, name)
+    except AttributeError as exc:
+        raise AttributeError(f"module 'hywpy.runtime' has no attribute {name!r}") from exc
+
+
 __all__ = [
     "_Cin",
     "_Cout",
     "_CppChar",
     "_CppMap",
+    "_CppPair",
     "_CppSet",
     "_CppString",
     "_CppVector",

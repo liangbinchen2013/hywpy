@@ -8,29 +8,115 @@ by the symbol table.
 
 from __future__ import annotations
 
+import bisect
+import heapq
+import io as _io
 import math
+import os
+import random
 import sys
+import time
 from collections import deque
 from typing import Any
+
+_OSTREAM_FIXED = False
+_OSTREAM_PRECISION: int | None = None
+_OSTREAM_WIDTH: int | None = None
+_OSTREAM_HEX = False
+_OSTREAM_OCT = False
+
+
+def _hywpy_fixed() -> None:
+    global _OSTREAM_FIXED
+    _OSTREAM_FIXED = True
+
+
+def _hywpy_scientific() -> None:
+    global _OSTREAM_FIXED
+    _OSTREAM_FIXED = True
+
+
+def _hywpy_defaultfloat() -> None:
+    global _OSTREAM_FIXED, _OSTREAM_PRECISION
+    _OSTREAM_FIXED = False
+    _OSTREAM_PRECISION = None
+
+
+def _hywpy_setprecision(value: Any) -> None:
+    global _OSTREAM_PRECISION
+    _OSTREAM_PRECISION = int(value)
+
+
+def _hywpy_setw(value: Any) -> None:
+    global _OSTREAM_WIDTH
+    _OSTREAM_WIDTH = int(value)
+
+
+def _hywpy_reset_ios_flags() -> None:
+    global _OSTREAM_FIXED, _OSTREAM_PRECISION, _OSTREAM_WIDTH, _OSTREAM_HEX, _OSTREAM_OCT
+    _OSTREAM_FIXED = False
+    _OSTREAM_PRECISION = None
+    _OSTREAM_WIDTH = None
+    _OSTREAM_HEX = False
+    _OSTREAM_OCT = False
+
+
+def _hywpy_hex() -> None:
+    global _OSTREAM_HEX, _OSTREAM_OCT
+    _OSTREAM_HEX = True
+    _OSTREAM_OCT = False
+
+
+def _hywpy_oct() -> None:
+    global _OSTREAM_HEX, _OSTREAM_OCT
+    _OSTREAM_HEX = False
+    _OSTREAM_OCT = True
+
+
+def _hywpy_dec() -> None:
+    global _OSTREAM_HEX, _OSTREAM_OCT
+    _OSTREAM_HEX = False
+    _OSTREAM_OCT = False
 
 
 def _to_str(item: Any) -> str:
     """Format a value the way C++ ``ostream`` would by default."""
+    global _OSTREAM_WIDTH
+    text: str
     if isinstance(item, bool):
-        return "1" if item else "0"
-    if isinstance(item, _CppChar):
-        return str(item)
-    if isinstance(item, _CppString):
-        return str(item)
-    if isinstance(item, float):
-        if math.isnan(item):
-            return "nan"
-        if math.isinf(item):
-            return "inf" if item > 0 else "-inf"
-        if item == int(item) and abs(item) < 1e16:
-            return str(int(item))
-        return format(item, "g")
-    return str(item)
+        text = "1" if item else "0"
+    elif isinstance(item, _CppChar):
+        text = str(item)
+    elif isinstance(item, _CppString):
+        text = str(item)
+    elif isinstance(item, int):
+        if _OSTREAM_HEX:
+            text = format(item & 0xFFFFFFFFFFFFFFFF, "x")
+        elif _OSTREAM_OCT:
+            text = format(item & 0xFFFFFFFFFFFFFFFF, "o")
+        else:
+            text = str(item)
+    elif isinstance(item, float):
+        precision = _OSTREAM_PRECISION
+        if _OSTREAM_FIXED:
+            text = format(item, f".{6 if precision is None else precision}f")
+        elif precision is not None:
+            text = format(item, f".{precision}g")
+        elif math.isnan(item):
+            text = "nan"
+        elif math.isinf(item):
+            text = "inf" if item > 0 else "-inf"
+        elif item == int(item) and abs(item) < 1e16:
+            text = str(int(item))
+        else:
+            text = format(item, "g")
+    else:
+        text = str(item)
+    if _OSTREAM_WIDTH is not None:
+        if len(text) < _OSTREAM_WIDTH:
+            text = text.rjust(_OSTREAM_WIDTH)
+        _OSTREAM_WIDTH = None
+    return text
 
 
 def _hywpy_fmt(item: Any) -> str:
@@ -426,6 +512,60 @@ class _CppString:
     def pop_back(self) -> None:
         self._chars.pop()
 
+    def append(self, value: Any) -> _CppString:
+        if isinstance(value, _CppString):
+            self._chars.extend(value._chars)
+        else:
+            self._chars.extend(str(value))
+        return self
+
+    def insert(self, position: int, value: Any) -> _CppString:
+        index = int(position)
+        if isinstance(value, _CppString):
+            replacement = list(value._chars)
+        else:
+            replacement = list(str(value))
+        self._chars[index:index] = replacement
+        return self
+
+    def erase(self, position: int = 0, count: int | None = None) -> _CppString:
+        if count is None:
+            del self._chars[int(position) :]
+        else:
+            del self._chars[int(position) : int(position) + max(int(count), 0)]
+        return self
+
+    def replace(self, position: int, count: int, value: Any) -> _CppString:
+        start = int(position)
+        end = start + max(int(count), 0)
+        text = str(value)
+        self._chars[start:end] = list(text)
+        return self
+
+    def compare(self, other: Any) -> int:
+        left = str(self)
+        right = str(other)
+        return -1 if left < right else (1 if left > right else 0)
+
+    def clear(self) -> None:
+        self._chars.clear()
+
+    def at(self, position: int) -> Any:
+        return self[int(position)]
+
+    def c_str(self) -> str:
+        return str(self)
+
+    def rfind(self, sub: Any, start: int = 0) -> int:
+        return str(self).rfind(str(sub), 0, int(start) if start else len(self))
+
+    def resize(self, size: int, value: Any = "\0") -> None:
+        target = max(int(size), 0)
+        if target < len(self._chars):
+            del self._chars[target:]
+        else:
+            self._chars.extend([self._normalize_char(value)] * (target - len(self._chars)))
+
 
 def _hywpy_string(value: Any = "", count: Any = None) -> _CppString:
     if count is not None:
@@ -496,6 +636,28 @@ class _CppVector(list):
     def back(self) -> Any:
         return self[-1]
 
+    def clear(self) -> None:
+        list.clear(self)
+
+    def at(self, index: int) -> Any:
+        return self[int(index)]
+
+    def resize(self, size: int, value: Any = 0) -> None:
+        target = max(int(size), 0)
+        if target < len(self):
+            del self[target:]
+        else:
+            self.extend([value] * (target - len(self)))
+
+    def assign(self, count: int, value: Any = 0) -> None:
+        self[:] = [value] * max(int(count), 0)
+
+    def erase(self, index: int) -> None:
+        del self[int(index)]
+
+    def insert(self, index: int, value: Any) -> None:
+        list.insert(self, int(index), value)
+
 
 class _CppSet(set):
     """Set with deterministic (sorted) iteration like ``std::set``."""
@@ -505,6 +667,9 @@ class _CppSet(set):
 
     def insert(self, value: Any) -> None:
         self.add(value)
+
+    def erase(self, value: Any) -> None:
+        self.discard(value)
 
     def count(self, value: Any) -> int:
         return 1 if value in self else 0
@@ -534,6 +699,15 @@ class _CppMap(dict):
     def empty(self) -> bool:
         return len(self) == 0
 
+    def erase(self, key: Any) -> None:
+        self.pop(key, None)
+
+    def at(self, key: Any) -> Any:
+        return self[key]
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return dict.get(self, key, default)
+
 
 def _hywpy_vec(*args: Any) -> _CppVector:
     if not args:
@@ -548,6 +722,55 @@ def _hywpy_vec(*args: Any) -> _CppVector:
     if len(args) == 2 and isinstance(args[0], int) and not isinstance(args[0], bool):
         return _CppVector([args[1]] * max(args[0], 0))
     return _CppVector(args)
+
+
+def _hywpy_array(dimensions: Any = (), initial: Any = None) -> _CppVector:
+    dims = [max(int(item), 0) for item in list(dimensions or ())]
+    values = list(initial) if initial is not None else None
+    if not dims:
+        dims = [len(values) if values is not None else 0]
+    if not dims:
+        return _CppVector()
+
+    def build(level: int) -> Any:
+        if level == len(dims) - 1:
+            return _CppVector([0] * dims[level])
+        return _CppVector([build(level + 1) for _ in range(dims[level])])
+
+    array = build(0)
+    if values:
+        flat: list[Any] = []
+
+        def flatten(node: Any) -> None:
+            if isinstance(node, list):
+                for child in node:
+                    if isinstance(child, list):
+                        flatten(child)
+                    else:
+                        flat.append(child)
+            else:
+                flat.append(node)
+
+        flatten(values)
+        iterator = iter(flat)
+
+        def fill(node: Any, level: int) -> None:
+            if level == len(dims) - 1:
+                for index in range(len(node)):
+                    try:
+                        node[index] = next(iterator)
+                    except StopIteration:
+                        return
+            else:
+                for child in node:
+                    fill(child, level + 1)
+
+        fill(array, 0)
+    return array
+
+
+def _hywpy_array_new(dimensions: Any = ()) -> _CppVector:
+    return _hywpy_array(dimensions)
 
 
 def _hywpy_set(items: Any = ()) -> _CppSet:
@@ -658,17 +881,31 @@ class _Cin:
 
     def __init__(self) -> None:
         self._buffer: deque[str] = deque()
+        self._eof = False
+        self._fail = False
+
+    def reset(self) -> None:
+        self._buffer.clear()
+        self._eof = False
+        self._fail = False
 
     def _refill(self) -> bool:
         while not self._buffer:
-            line = sys.stdin.readline()
+            try:
+                line = sys.stdin.readline()
+            except (OSError, ValueError):
+                self._eof = True
+                self._fail = True
+                return False
             if line == "":
+                self._eof = True
                 return False
             self._buffer.extend(line.split())
         return True
 
     def read_token(self) -> str:
         if not self._buffer and not self._refill():
+            self._fail = True
             raise EOFError("cin: 输入提前结束，缺少可读取的 token")
         return self._buffer.popleft()
 
@@ -680,6 +917,7 @@ class _Cin:
         try:
             return int(token, 10)
         except ValueError as exc:
+            self._fail = True
             raise ValueError(f"无法将 '{token}' 解析为 int") from exc
 
     def read_float(self) -> float:
@@ -687,6 +925,7 @@ class _Cin:
         try:
             return float(token)
         except ValueError as exc:
+            self._fail = True
             raise ValueError(f"无法将 '{token}' 解析为 float") from exc
 
     def read_bool(self) -> bool:
@@ -695,8 +934,1520 @@ class _Cin:
             return True
         if token in ("0", "false", "False"):
             return False
+        self._fail = True
         raise ValueError(f"无法将 '{token}' 解析为 bool")
+
+    def read_char(self) -> Any:
+        token = self.read_token()
+        return _CppChar(token[0] if token else 0)
+
+    def read_int_or_none(self) -> int | None:
+        try:
+            return self.read_int()
+        except (EOFError, ValueError):
+            return None
+
+    def read_float_or_none(self) -> float | None:
+        try:
+            return self.read_float()
+        except (EOFError, ValueError):
+            return None
+
+    def read_bool_or_none(self) -> bool | None:
+        try:
+            return self.read_bool()
+        except (EOFError, ValueError):
+            return None
+
+    def read_token_or_none(self) -> str | None:
+        try:
+            return self.read_token()
+        except EOFError:
+            return None
+
+    def getline(self, delim: str = "\n") -> str:
+        if self._buffer:
+            rest = " ".join(self._buffer)
+            self._buffer.clear()
+            if delim != "\n":
+                index = rest.find(delim)
+                if index >= 0:
+                    remainder = rest[index + len(delim) :]
+                    if remainder:
+                        self._buffer.extend([remainder])
+                    return rest[:index]
+            return rest
+        try:
+            line = sys.stdin.readline()
+        except (OSError, ValueError):
+            self._eof = True
+            self._fail = True
+            return ""
+        if line == "":
+            self._eof = True
+            return ""
+        if line.endswith("\n"):
+            line = line[:-1]
+        if line.endswith("\r"):
+            line = line[:-1]
+        return line
+
+    def ignore(self, count: int = 1, delim: str = "\n") -> Any:
+        if count == 1 and delim != "\n":
+            self.getline(delim)
+            return self
+        if count < 0:
+            while self.getline(delim):
+                pass
+            return self
+        for _ in range(max(int(count), 0)):
+            self._buffer.clear()
+            try:
+                char = sys.stdin.read(1)
+            except (OSError, ValueError):
+                break
+            if char == "" or char == delim:
+                break
+        return self
+
+    def get(self) -> Any:
+        if self._buffer:
+            token = self._buffer.popleft()
+            if token:
+                if len(token) > 1:
+                    self._buffer.appendleft(token[1:])
+                return _CppChar(token[0])
+            return _CppChar(0)
+        try:
+            char = sys.stdin.read(1)
+        except (OSError, ValueError):
+            self._eof = True
+            self._fail = True
+            return _CppChar(0)
+        if char == "":
+            self._eof = True
+            return _CppChar(0)
+        return _CppChar(char)
+
+    def peek(self) -> Any:
+        if not self._buffer and not self._refill():
+            return _CppChar(0)
+        token = self._buffer.popleft()
+        if token:
+            self._buffer.appendleft(token)
+            return _CppChar(token[0])
+        return _CppChar(0)
+
+    def eof(self) -> bool:
+        return self._eof and not self._buffer
+
+    def fail(self) -> bool:
+        return self._fail
+
+    def good(self) -> bool:
+        return not self._fail and not self.eof()
+
+    def clear(self) -> None:
+        self._fail = False
+
+    def tie(self, *_args: Any) -> None:
+        return None
+
+    def sync_with_stdio(self, *_args: Any) -> None:
+        return None
 
 
 cout = _Cout()
 cin = _Cin()
+
+
+# ---------------------------------------------------------------------------
+# Extended C++ standard library compatibility
+# ---------------------------------------------------------------------------
+
+
+class _CppPair:
+    """``std::pair`` compatible object with ordered comparison."""
+
+    __slots__ = ("first", "second")
+
+    def __init__(self, first: Any = None, second: Any = None) -> None:
+        self.first = first
+        self.second = second
+
+    def __iter__(self):
+        yield self.first
+        yield self.second
+
+    def __getitem__(self, index: int) -> Any:
+        if index == 0:
+            return self.first
+        if index == 1:
+            return self.second
+        raise IndexError("pair index out of range")
+
+    def __len__(self) -> int:
+        return 2
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _CppPair):
+            return (self.first, self.second) == (other.first, other.second)
+        if isinstance(other, (tuple, list)) and len(other) == 2:
+            return (self.first, self.second) == tuple(other)
+        return NotImplemented
+
+    def __lt__(self, other: Any) -> bool:
+        if isinstance(other, _CppPair):
+            return (self.first, self.second) < (other.first, other.second)
+        return NotImplemented
+
+    def __le__(self, other: Any) -> bool:
+        if isinstance(other, _CppPair):
+            return (self.first, self.second) <= (other.first, other.second)
+        return NotImplemented
+
+    def __gt__(self, other: Any) -> bool:
+        if isinstance(other, _CppPair):
+            return (self.first, self.second) > (other.first, other.second)
+        return NotImplemented
+
+    def __ge__(self, other: Any) -> bool:
+        if isinstance(other, _CppPair):
+            return (self.first, self.second) >= (other.first, other.second)
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash((self.first, self.second))
+
+    def __repr__(self) -> str:
+        return f"({self.first}, {self.second})"
+
+    def __str__(self) -> str:
+        return f"{self.first} {self.second}"
+
+
+def _hywpy_pair(first: Any = None, second: Any = None) -> _CppPair:
+    return _CppPair(first, second)
+
+
+def _hywpy_make_pair(first: Any, second: Any) -> _CppPair:
+    return _CppPair(first, second)
+
+
+class _CppQueue:
+    """``std::queue`` wrapper."""
+
+    def __init__(self, items: Any = ()) -> None:
+        self._data: deque[Any] = deque(items or ())
+
+    def push(self, value: Any) -> None:
+        self._data.append(value)
+
+    def pop(self) -> Any:
+        return self._data.popleft()
+
+    def front(self) -> Any:
+        return self._data[0]
+
+    def back(self) -> Any:
+        return self._data[-1]
+
+    def size(self) -> int:
+        return len(self._data)
+
+    def empty(self) -> bool:
+        return not self._data
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __bool__(self) -> bool:
+        return bool(self._data)
+
+
+class _CppStack:
+    """``std::stack`` wrapper."""
+
+    def __init__(self, items: Any = ()) -> None:
+        self._data: list[Any] = list(items or ())
+
+    def push(self, value: Any) -> None:
+        self._data.append(value)
+
+    def pop(self) -> Any:
+        return self._data.pop()
+
+    def top(self) -> Any:
+        return self._data[-1]
+
+    def size(self) -> int:
+        return len(self._data)
+
+    def empty(self) -> bool:
+        return not self._data
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __bool__(self) -> bool:
+        return bool(self._data)
+
+    def __iter__(self):
+        return reversed(self._data)
+
+
+class _ReverseKey:
+    """Wrap a value so heap ordering acts as a C++ max-heap."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+    def __lt__(self, other: _ReverseKey) -> bool:
+        return other.value < self.value
+
+    def __le__(self, other: _ReverseKey) -> bool:
+        return other.value <= self.value
+
+    def __gt__(self, other: _ReverseKey) -> bool:
+        return other.value > self.value
+
+    def __ge__(self, other: _ReverseKey) -> bool:
+        return other.value >= self.value
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _ReverseKey):
+            return self.value == other.value
+        return NotImplemented
+
+
+class _CppPriorityQueue:
+    """``std::priority_queue`` wrapper; max-heap by default, min-heap when requested."""
+
+    def __init__(self, items: Any = None, min_heap: bool = False) -> None:
+        self._min_heap = bool(min_heap)
+        self._heap: list[Any] = []
+        if items is not None:
+            for item in list(items):
+                self.push(item)
+
+    def _wrap(self, value: Any) -> Any:
+        return value if self._min_heap else _ReverseKey(value)
+
+    def _unwrap(self, value: Any) -> Any:
+        return value if self._min_heap else value.value
+
+    def push(self, value: Any) -> None:
+        heapq.heappush(self._heap, self._wrap(value))
+
+    def pop(self) -> None:
+        if self._heap:
+            heapq.heappop(self._heap)
+
+    def top(self) -> Any:
+        if not self._heap:
+            raise IndexError("priority_queue is empty")
+        return self._unwrap(self._heap[0])
+
+    def size(self) -> int:
+        return len(self._heap)
+
+    def empty(self) -> bool:
+        return not self._heap
+
+    def __len__(self) -> int:
+        return len(self._heap)
+
+    def __bool__(self) -> bool:
+        return bool(self._heap)
+
+
+class _CppDeque(_CppVector):
+    """``std::deque`` wrapper."""
+
+    def push_front(self, value: Any) -> None:
+        self.insert(0, value)
+
+    def pop_front(self) -> Any:
+        return self.pop(0)
+
+    def appendleft(self, value: Any) -> None:
+        self.insert(0, value)
+
+    def popleft(self) -> Any:
+        return self.pop(0)
+
+
+class _CppList(_CppDeque):
+    """``std::list`` wrapper (Python list semantics plus C++ names)."""
+
+
+class _CppMultiSet:
+    """Sorted multiset with ``std::multiset``-style operations."""
+
+    def __init__(self, items: Any = ()) -> None:
+        self._data: list[Any] = sorted(items or ())
+
+    def insert(self, value: Any) -> None:
+        bisect.insort(self._data, value)
+
+    def erase(self, value: Any) -> None:
+        for index, item in enumerate(self._data):
+            if item == value:
+                del self._data[index]
+                break
+
+    def count(self, value: Any) -> int:
+        return self._data.count(value)
+
+    def find(self, value: Any) -> int:
+        try:
+            return self._data.index(value)
+        except ValueError:
+            return -1
+
+    def size(self) -> int:
+        return len(self._data)
+
+    def empty(self) -> bool:
+        return not self._data
+
+    def clear(self) -> None:
+        self._data.clear()
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __contains__(self, value: object) -> bool:
+        return value in self._data
+
+
+class _CppUnorderedMap(_CppMap):
+    """Insertion-ordered map (``std::unordered_map`` compatible methods)."""
+
+    def __iter__(self):
+        return iter(super(_CppMap, self).__iter__())
+
+
+class _CppUnorderedSet(_CppSet):
+    """Insertion-ordered set (``std::unordered_set`` compatible methods)."""
+
+    def __iter__(self):
+        return iter(super(_CppSet, self).__iter__())
+
+    def erase(self, value: Any) -> None:
+        self.discard(value)
+
+
+class _CppBitset:
+    """Small ``std::bitset`` compatibility wrapper."""
+
+    def __init__(self, size_or_value: Any = 0, value: Any = None) -> None:
+        if value is not None:
+            self._size = int(size_or_value)
+            self._value = int(value)
+        elif isinstance(size_or_value, str):
+            text = size_or_value.strip()
+            self._size = len(text)
+            self._value = int(text, 2) if text else 0
+        elif isinstance(size_or_value, int):
+            self._value = int(size_or_value)
+            self._size = max(self._value.bit_length(), 1)
+        else:
+            self._value = int(size_or_value)
+            self._size = max(self._value.bit_length(), 1)
+
+    def _mask(self) -> int:
+        return (1 << self._size) - 1
+
+    def set(self, position: int | None = None, value: Any = True) -> Any:
+        if position is None:
+            self._value = self._mask()
+            return self
+        index = int(position)
+        if value:
+            self._value |= 1 << index
+        else:
+            self._value &= ~(1 << index)
+        self._value &= self._mask()
+        return self
+
+    def reset(self, position: int | None = None) -> Any:
+        if position is None:
+            self._value = 0
+        else:
+            self._value &= ~(1 << int(position))
+            self._value &= self._mask()
+        return self
+
+    def flip(self, position: int | None = None) -> Any:
+        if position is None:
+            self._value = (~self._value) & self._mask()
+        else:
+            self._value ^= 1 << int(position)
+            self._value &= self._mask()
+        return self
+
+    def test(self, position: int) -> bool:
+        return bool((self._value >> int(position)) & 1)
+
+    def count(self) -> int:
+        return bin(self._value & self._mask()).count("1")
+
+    def size(self) -> int:
+        return self._size
+
+    def none(self) -> bool:
+        return self._value == 0
+
+    def any(self) -> bool:
+        return self._value != 0
+
+    def all(self) -> bool:
+        return (self._value & self._mask()) == self._mask()
+
+    def to_string(self) -> str:
+        return format(self._value & self._mask(), f"0{self._size}b")
+
+    def to_ulong(self) -> int:
+        return self._value & self._mask()
+
+    def __getitem__(self, position: int) -> bool:
+        return bool((self._value >> int(position)) & 1)
+
+    def __setitem__(self, position: int, value: Any) -> None:
+        self.set(position, value)
+
+    def __len__(self) -> int:
+        return self._size
+
+    def __str__(self) -> str:
+        return self.to_string()
+
+    def __int__(self) -> int:
+        return self._value & self._mask()
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _CppBitset):
+            return (self._value, self._size) == (other._value, other._size)
+        return NotImplemented
+
+    def __and__(self, other: _CppBitset) -> _CppBitset:
+        return _CppBitset(self._size, self._value & other._value)
+
+    def __or__(self, other: _CppBitset) -> _CppBitset:
+        return _CppBitset(self._size, self._value | other._value)
+
+    def __xor__(self, other: _CppBitset) -> _CppBitset:
+        return _CppBitset(self._size, self._value ^ other._value)
+
+    def __invert__(self) -> _CppBitset:
+        return _CppBitset(self._size, (~self._value) & self._mask())
+
+
+def _hywpy_queue(items: Any = ()) -> _CppQueue:
+    return _CppQueue(items)
+
+
+def _hywpy_stack(items: Any = ()) -> _CppStack:
+    return _CppStack(items)
+
+
+def _hywpy_priority_queue(items: Any = None, min_heap: bool = False) -> _CppPriorityQueue:
+    return _CppPriorityQueue(items, min_heap)
+
+
+def _hywpy_deque(items: Any = ()) -> _CppDeque:
+    return _CppDeque(items or ())
+
+
+def _hywpy_list(items: Any = ()) -> _CppList:
+    return _CppList(items or ())
+
+
+def _hywpy_multiset(items: Any = ()) -> _CppMultiSet:
+    return _CppMultiSet(items)
+
+
+def _hywpy_unordered_map(items: Any = ()) -> _CppUnorderedMap:
+    if isinstance(items, dict):
+        return _CppUnorderedMap(items)
+    return _CppUnorderedMap(dict(items))
+
+
+def _hywpy_unordered_set(items: Any = ()) -> _CppUnorderedSet:
+    return _CppUnorderedSet(items)
+
+
+def _hywpy_bitset(size_or_value: Any = 0, value: Any = None) -> _CppBitset:
+    if isinstance(size_or_value, _CppBitset):
+        return _CppBitset(size_or_value.size(), int(size_or_value))
+    return _CppBitset(size_or_value, value)
+
+
+class _HywpyTimePoint:
+    __slots__ = ("_ns",)
+
+    def __init__(self, ns: int) -> None:
+        self._ns = int(ns)
+
+    def __sub__(self, other: _HywpyTimePoint) -> _HywpyDuration:
+        if isinstance(other, _HywpyTimePoint):
+            return _HywpyDuration(self._ns - other._ns, "ns")
+        return NotImplemented
+
+    def time_since_epoch(self) -> _HywpyDuration:
+        return _HywpyDuration(self._ns, "ns")
+
+
+_DURATION_UNITS = {
+    "ns": 1,
+    "us": 1_000,
+    "ms": 1_000_000,
+    "s": 1_000_000_000,
+    "min": 60_000_000_000,
+    "h": 3_600_000_000_000,
+}
+
+
+class _HywpyDuration:
+    __slots__ = ("_ns", "_unit")
+
+    def __init__(self, value: Any, unit: str = "ns") -> None:
+        if isinstance(value, _HywpyDuration):
+            self._ns = value._ns
+        elif isinstance(value, _HywpyTimePoint):
+            self._ns = value._ns
+        else:
+            self._ns = int(float(value) * _DURATION_UNITS.get(unit, 1))
+        self._unit = unit
+
+    def count(self) -> int:
+        return self._ns // _DURATION_UNITS.get(self._unit, 1)
+
+    def __str__(self) -> str:
+        return str(self.count())
+
+    def __int__(self) -> int:
+        return self.count()
+
+    def __float__(self) -> float:
+        return self._ns / _DURATION_UNITS.get(self._unit, 1)
+
+
+_PROCESS_START = time.perf_counter()
+
+
+def _hywpy_sleep_ms(ms: Any) -> None:
+    seconds = float(ms) / 1000.0
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def _hywpy_sleep_us(us: Any) -> None:
+    seconds = float(us) / 1_000_000.0
+    if seconds > 0:
+        time.sleep(seconds)
+
+
+def _hywpy_sleep_seconds(seconds: Any) -> None:
+    delay = float(seconds)
+    if delay > 0:
+        time.sleep(delay)
+
+
+def _hywpy_clock() -> int:
+    return int((time.perf_counter() - _PROCESS_START) * 1000)
+
+
+CLOCKS_PER_SEC = 1000
+
+
+def _hywpy_steady_now() -> _HywpyTimePoint:
+    return _HywpyTimePoint(int(time.perf_counter() * 1_000_000_000))
+
+
+def _hywpy_duration_cast(value: Any, unit: str = "ms") -> _HywpyDuration:
+    if isinstance(value, _HywpyDuration):
+        return _HywpyDuration(value, unit)
+    if isinstance(value, _HywpyTimePoint):
+        return _HywpyDuration(value._ns, "ns")
+    return _HywpyDuration(value, unit)
+
+
+def _hywpy_duration_ms(value: Any) -> _HywpyDuration:
+    return _HywpyDuration(value, "ms")
+
+
+def _hywpy_system(command: Any) -> int:
+    return os.system(str(command))
+
+
+def _hywpy_getenv(name: Any, default: Any = None) -> Any:
+    return os.environ.get(str(name), default)
+
+
+class _HywpyStream(_Cin):
+    """C++ ``ifstream`` / ``ofstream`` / ``fstream`` / ``FILE*`` wrapper."""
+
+    def __init__(self, path: Any = None, mode: Any = None, kind: str = "fstream") -> None:
+        super().__init__()
+        self._kind = kind
+        self._file: Any = None
+        self._path: str | None = None
+        self._mode: str = ""
+        self._is_string_stream = False
+        self._closed = False
+        if path is not None:
+            self.open(path, mode)
+
+    def _default_mode(self) -> str:
+        if self._kind == "ifstream":
+            return "r"
+        if self._kind == "ofstream":
+            return "w"
+        return "r+"
+
+    def open(self, path: Any, mode: Any = None) -> None:
+        text_mode = str(mode) if mode is not None else self._default_mode()
+        self.close()
+        self._path = str(path)
+        self._mode = text_mode
+        self._buffer.clear()
+        self._eof = False
+        self._fail = False
+        python_mode = text_mode
+        if (
+            "+" not in python_mode
+            and "r" not in python_mode
+            and "w" not in python_mode
+            and "a" not in python_mode
+        ):
+            python_mode = "r"
+        if python_mode == "r+" and not os.path.exists(self._path):
+            python_mode = "w+"
+        try:
+            if "b" in python_mode:
+                self._file = open(self._path, python_mode)
+            else:
+                self._file = open(
+                    self._path,
+                    python_mode,
+                    encoding="utf-8",
+                    errors="replace",
+                    newline="",
+                )
+            self._closed = False
+        except OSError:
+            self._file = None
+            self._fail = True
+            self._closed = True
+
+    def __bool__(self) -> bool:
+        return self.is_open() and not self._fail
+
+    def _readline(self) -> str:
+        if self._file is None:
+            self._eof = True
+            return ""
+        line = self._file.readline()
+        if isinstance(line, bytes):
+            line = line.decode("utf-8", "replace")
+        if line == "":
+            self._eof = True
+            return ""
+        if line.endswith("\n"):
+            line = line[:-1]
+        if line.endswith("\r"):
+            line = line[:-1]
+        return line
+
+    def _refill(self) -> bool:
+        while not self._buffer:
+            line = self._readline()
+            if line == "":
+                self._eof = True
+                return False
+            self._buffer.extend(line.split())
+        return True
+
+    def getline(self, delim: str = "\n") -> str:
+        if self._buffer:
+            rest = " ".join(self._buffer)
+            self._buffer.clear()
+            return rest
+        if self._file is None:
+            self._eof = True
+            return ""
+        raw = self._file.readline()
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        if raw == "":
+            self._eof = True
+            return ""
+        if raw.endswith("\n"):
+            raw = raw[:-1]
+        if raw.endswith("\r"):
+            raw = raw[:-1]
+        if delim != "\n" and delim in raw:
+            raw = raw.split(delim, 1)[0]
+        return raw
+
+    def ignore(self, count: int = 1, delim: str = "\n") -> Any:
+        if count == 1 and delim != "\n":
+            self.getline(delim)
+            return self
+        if self._file is None:
+            return self
+        self._buffer.clear()
+        if count < 0:
+            while True:
+                char = self._file.read(1)
+                if char in ("", delim):
+                    break
+            return self
+        for _ in range(max(int(count), 0)):
+            char = self._file.read(1)
+            if char == "":
+                self._eof = True
+                break
+            if char == delim:
+                break
+        return self
+
+    def get(self) -> Any:
+        if self._buffer:
+            token = self._buffer.popleft()
+            if token:
+                if len(token) > 1:
+                    self._buffer.appendleft(token[1:])
+                return _CppChar(token[0])
+            return _CppChar(0)
+        if self._file is None:
+            self._eof = True
+            return _CppChar(0)
+        char = self._file.read(1)
+        if char == "":
+            self._eof = True
+            return _CppChar(0)
+        return _CppChar(char)
+
+    def peek(self) -> Any:
+        if self._file is None:
+            return _CppChar(0)
+        self._buffer.clear()
+        try:
+            position = self._file.tell()
+        except (OSError, ValueError):
+            return _CppChar(0)
+        char = self._file.read(1)
+        try:
+            self._file.seek(position)
+        except (OSError, ValueError):
+            pass
+        return _CppChar(char) if char else _CppChar(0)
+
+    def write(self, item: Any) -> _HywpyStream:
+        if isinstance(item, _Manipulator):
+            item.write_to(self)
+            return self
+        self._write_text(_to_str(item))
+        return self
+
+    def _write_text(self, text: str) -> None:
+        if self._file is None:
+            self._fail = True
+            raise ValueError("stream 未打开")
+        self._file.write(text)
+        try:
+            self._file.flush()
+        except (OSError, ValueError):
+            pass
+
+    def put(self, value: Any) -> _HywpyStream:
+        return self.write(value)
+
+    def put_newline(self) -> _HywpyStream:
+        self._write_text("\n")
+        return self
+
+    def __lshift__(self, item: Any) -> _HywpyStream:
+        if isinstance(item, _Manipulator):
+            item.write_to(self)
+            return self
+        return self.write(item)
+
+    def flush(self) -> None:
+        if self._file is not None:
+            self._file.flush()
+
+    def close(self) -> None:
+        if self._file is not None:
+            try:
+                self._file.close()
+            finally:
+                self._file = None
+        self._closed = True
+
+    def is_open(self) -> bool:
+        return self._file is not None and not self._closed
+
+    def eof(self) -> bool:
+        return self._eof and not self._buffer
+
+    def fail(self) -> bool:
+        return self._fail
+
+    def good(self) -> bool:
+        return self.is_open() and not self._fail
+
+    def clear(self) -> None:
+        self._fail = False
+
+    def read(self, count: int = -1) -> Any:
+        if self._file is None:
+            return "" if count < 0 else b""
+        if count < 0:
+            data = self._file.read()
+        else:
+            data = self._file.read(int(count))
+        if isinstance(data, bytes):
+            return data
+        return data
+
+
+class _HywpyStringStream(_HywpyStream):
+    """``std::stringstream`` / ``istringstream`` / ``ostringstream``."""
+
+    def __init__(self, initial: Any = None, kind: str = "stringstream") -> None:
+        super().__init__(None, None, kind=kind)
+        self._is_string_stream = True
+        text = str(initial) if initial is not None else ""
+        self._file = _io.StringIO()
+        self._file.write(text)
+        if kind in {"istringstream", "stringstream"}:
+            self._file.seek(0)
+        self._closed = False
+
+    def open(self, path: Any = None, mode: Any = None) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def is_open(self) -> bool:
+        return True
+
+    def good(self) -> bool:
+        return True
+
+    def fail(self) -> bool:
+        return self._fail
+
+    def str(self, value: Any = None) -> str:
+        if value is not None:
+            self._file = _io.StringIO(str(value))
+            self._buffer.clear()
+            self._eof = False
+            self._fail = False
+            return ""
+        if isinstance(self._file, _io.StringIO):
+            return self._file.getvalue()
+        return ""
+
+    def _readline(self) -> str:
+        if isinstance(self._file, _io.StringIO):
+            line = self._file.readline()
+        else:
+            line = ""
+        if line == "":
+            self._eof = True
+            return ""
+        if line.endswith("\n"):
+            line = line[:-1]
+        if line.endswith("\r"):
+            line = line[:-1]
+        return line
+
+    def _write_text(self, text: str) -> None:
+        if not isinstance(self._file, _io.StringIO):
+            return
+        position = self._file.tell()
+        self._file.seek(0, _io.SEEK_END)
+        self._file.write(text)
+        self._file.seek(position)
+
+    def seekg(self, position: Any = 0, whence: Any = 0) -> None:
+        if isinstance(self._file, _io.StringIO):
+            origin = {0: _io.SEEK_SET, 1: _io.SEEK_CUR, 2: _io.SEEK_END}.get(
+                int(whence), _io.SEEK_SET
+            )
+            self._file.seek(int(position), origin)
+            self._buffer.clear()
+            self._eof = False
+
+    def seekp(self, position: Any = 0, whence: Any = 0) -> None:
+        self.seekg(position, whence)
+
+    def tellg(self) -> int:
+        if isinstance(self._file, _io.StringIO):
+            return self._file.tell()
+        return 0
+
+    def tellp(self) -> int:
+        return self.tellg()
+
+
+def _hywpy_ifstream(path: Any = None, mode: Any = None) -> _HywpyStream:
+    return _HywpyStream(path, mode if mode is not None else "r", kind="ifstream")
+
+
+def _hywpy_ofstream(path: Any = None, mode: Any = None) -> _HywpyStream:
+    return _HywpyStream(path, mode if mode is not None else "w", kind="ofstream")
+
+
+def _hywpy_fstream(path: Any = None, mode: Any = None) -> _HywpyStream:
+    return _HywpyStream(path, mode if mode is not None else "r+", kind="fstream")
+
+
+def _hywpy_stringstream(initial: Any = None) -> _HywpyStringStream:
+    return _HywpyStringStream(initial, kind="stringstream")
+
+
+def _hywpy_istringstream(initial: Any = None) -> _HywpyStringStream:
+    return _HywpyStringStream(initial, kind="istringstream")
+
+
+def _hywpy_ostringstream(initial: Any = None) -> _HywpyStringStream:
+    return _HywpyStringStream(initial, kind="ostringstream")
+
+
+def _hywpy_fopen(path: Any, mode: Any = "r") -> _HywpyStream:
+    mode_text = str(mode)
+    if "b" in mode_text:
+        mode_text = mode_text.replace("b", "")
+    if "r" in mode_text and "+" not in mode_text:
+        kind = "ifstream"
+    elif "a" in mode_text or "w" in mode_text:
+        kind = "ofstream" if "+" not in mode_text else "fstream"
+    else:
+        kind = "fstream"
+    return _HywpyStream(path, mode_text, kind=kind)
+
+
+def _hywpy_fclose(stream: Any) -> int:
+    if stream is not None and hasattr(stream, "close"):
+        stream.close()
+    return 0
+
+
+def _hywpy_freopen(path: Any, mode: Any, target: Any = "stdin") -> Any:
+    """Redirect ``stdin`` / ``stdout`` / ``stderr`` like C ``freopen``."""
+    target_name = str(target)
+    mode_text = str(mode).replace("b", "")
+    if "r" in mode_text and "+" not in mode_text:
+        kind = "ifstream"
+    elif "a" in mode_text:
+        kind = "ofstream"
+    else:
+        kind = "ofstream" if "r+" not in mode_text else "fstream"
+    if "+" in mode_text and target_name == "stdin":
+        python_mode = "r+" if "r" in mode_text else "w+"
+    else:
+        python_mode = mode_text or "r"
+    filename = str(path)
+    try:
+        if target_name == "stdin":
+            stream = open(
+                filename,
+                python_mode,
+                encoding="utf-8",
+                errors="replace",
+                newline="",
+            )
+            try:
+                sys.stdin.flush()
+            except (OSError, ValueError):
+                pass
+            sys.stdin = stream
+            cin.reset()
+        elif target_name == "stderr":
+            stream = open(filename, python_mode, encoding="utf-8", errors="replace", newline="")
+            sys.stderr = stream
+        else:
+            if hasattr(sys.stdout, "flush"):
+                try:
+                    sys.stdout.flush()
+                except (OSError, ValueError):
+                    pass
+            stream = open(
+                filename,
+                python_mode,
+                encoding="utf-8",
+                errors="replace",
+                newline="",
+            )
+            sys.stdout = stream
+        return _HywpyStream(filename, python_mode, kind=kind)
+    except OSError as exc:
+        raise OSError(f"freopen 无法打开文件 '{filename}': {exc}") from exc
+
+
+def _hywpy_format(fmt: Any, *args: Any) -> str:
+    """Format a C ``printf``-style string and return the text."""
+    text = str(fmt)
+    output: list[str] = []
+    arg_index = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char != "%":
+            output.append(char)
+            index += 1
+            continue
+        if index + 1 < len(text) and text[index + 1] == "%":
+            output.append("%")
+            index += 2
+            continue
+        end = index + 1
+        while end < len(text) and text[end] in "-+ #0123456789.*lhzu":
+            end += 1
+        if end >= len(text) or arg_index >= len(args):
+            output.append(text[index : end + 1])
+            index = end + 1
+            continue
+        conversion = text[end]
+        spec_body = (
+            text[index + 1 : end]
+            .replace("ll", "")
+            .replace("hh", "")
+            .replace("l", "")
+            .replace("h", "")
+            .replace("z", "")
+        )
+        value = args[arg_index]
+        arg_index += 1
+        try:
+            if conversion in "di":
+                output.append(("%" + spec_body + "d") % int(value))
+            elif conversion == "u":
+                output.append(("%" + spec_body + "d") % (int(value) & 0xFFFFFFFFFFFFFFFF))
+            elif conversion in "fFeEgG":
+                output.append(("%" + spec_body + conversion) % float(value))
+            elif conversion == "c":
+                output.append(
+                    chr(int(value)) if isinstance(value, (int, _CppChar)) else str(value)[:1]
+                )
+            elif conversion == "s":
+                output.append(str(value))
+            elif conversion in "xXo":
+                output.append(("%" + spec_body + conversion) % int(value))
+            elif conversion == "p":
+                output.append("0x" + format(int(value), "x"))
+            else:
+                output.append(str(value))
+        except (TypeError, ValueError):
+            output.append(str(value))
+        index = end + 1
+    return "".join(output)
+
+
+def _hywpy_sprintf(fmt: Any, *args: Any) -> str:
+    return _hywpy_format(fmt, *args)
+
+
+def _hywpy_fprintf(stream: Any, fmt: Any, *args: Any) -> int:
+    text = _hywpy_format(fmt, *args)
+    if stream is None:
+        sys.stdout.write(text)
+        return len(text)
+    if isinstance(stream, _HywpyStream):
+        stream._write_text(text)
+    elif hasattr(stream, "write"):
+        stream.write(text)
+    else:
+        sys.stdout.write(text)
+    return len(text)
+
+
+def _hywpy_fputs(text: Any, stream: Any = None) -> int:
+    rendered = str(text)
+    if isinstance(stream, _HywpyStream):
+        stream._write_text(rendered)
+    elif stream is not None and stream is not sys.stdout and hasattr(stream, "write"):
+        stream.write(rendered)
+    else:
+        sys.stdout.write(rendered)
+    return 0
+
+
+def _hywpy_fgets(stream: Any, _size: int = 0) -> str:
+    if isinstance(stream, _HywpyStream):
+        return stream.getline()
+    line = sys.stdin.readline()
+    if line.endswith("\n"):
+        line = line[:-1]
+    return line
+
+
+def _hywpy_gets() -> str:
+    line = sys.stdin.readline()
+    if line.endswith("\n"):
+        line = line[:-1]
+    if line.endswith("\r"):
+        line = line[:-1]
+    return line
+
+
+# --------------------------------------------------------------------------
+# Algorithm / numeric / string / C library helpers
+# --------------------------------------------------------------------------
+
+
+def _hywpy_strlen(value: Any) -> int:
+    return len(str(value))
+
+
+def _hywpy_strcmp(left: Any, right: Any) -> int:
+    a = str(left)
+    b = str(right)
+    return -1 if a < b else (1 if a > b else 0)
+
+
+def _hywpy_strncmp(left: Any, right: Any, count: int) -> int:
+    a = str(left)[: int(count)]
+    b = str(right)[: int(count)]
+    return -1 if a < b else (1 if a > b else 0)
+
+
+def _hywpy_strcpy(_dest: Any, source: Any) -> Any:
+    return source if isinstance(source, _CppString) else _hywpy_string(source)
+
+
+def _hywpy_strncpy(_dest: Any, source: Any, count: int) -> Any:
+    text = str(source)[: max(int(count), 0)]
+    return _hywpy_string(text)
+
+
+def _hywpy_strcat(dest: Any, source: Any) -> Any:
+    if isinstance(dest, _CppString):
+        dest += source
+        return dest
+    return str(dest) + str(source)
+
+
+def _hywpy_memset(container: Any, value: Any, count: int) -> Any:
+    if isinstance(value, _CppChar):
+        fill_value = value._value
+    elif isinstance(value, int) and not isinstance(value, bool):
+        fill_value = value & 0xFF
+    else:
+        fill_value = None
+    limit = min(int(count), len(container))
+    if isinstance(container, list):
+        replacement = _hywpy_char(fill_value) if fill_value is not None else value
+        for index in range(limit):
+            container[index] = replacement
+    elif isinstance(container, _CppString):
+        char = chr(fill_value) if fill_value is not None else str(value)[:1]
+        for index in range(limit):
+            container[index] = char
+    elif isinstance(container, bytearray):
+        if fill_value is not None:
+            for index in range(limit):
+                container[index] = fill_value
+    return container
+
+
+def _hywpy_memcpy(dest: Any, source: Any, count: int) -> Any:
+    limit = max(int(count), 0)
+    if isinstance(dest, list):
+        for index in range(min(limit, len(source), len(dest))):
+            dest[index] = source[index]
+    return dest
+
+
+def _hywpy_isdigit(value: Any) -> int:
+    text = str(value)
+    return 1 if text and text[0].isdigit() else 0
+
+
+def _hywpy_isalpha(value: Any) -> int:
+    text = str(value)
+    return 1 if text and text[0].isalpha() else 0
+
+
+def _hywpy_isalnum(value: Any) -> int:
+    text = str(value)
+    return 1 if text and text[0].isalnum() else 0
+
+
+def _hywpy_isspace(value: Any) -> int:
+    text = str(value)
+    return 1 if text and text[0].isspace() else 0
+
+
+def _hywpy_isupper(value: Any) -> int:
+    text = str(value)
+    return 1 if text and text[0].isupper() else 0
+
+
+def _hywpy_islower(value: Any) -> int:
+    text = str(value)
+    return 1 if text and text[0].islower() else 0
+
+
+def _hywpy_tolower(value: Any) -> _CppChar:
+    text = str(value)
+    return _CppChar(text[0].lower() if text else 0)
+
+
+def _hywpy_toupper(value: Any) -> _CppChar:
+    text = str(value)
+    return _CppChar(text[0].upper() if text else 0)
+
+
+def _hywpy_atoi(value: Any) -> int:
+    text = str(value).lstrip()
+    sign = -1 if text.startswith("-") else 1
+    if text[:1] in "+-":
+        text = text[1:]
+    digits = ""
+    for char in text:
+        if char.isdigit():
+            digits += char
+        else:
+            break
+    return sign * int(digits) if digits else 0
+
+
+def _hywpy_atoll(value: Any) -> int:
+    return _hywpy_atoi(value)
+
+
+def _hywpy_atof(value: Any) -> float:
+    text = str(value).lstrip()
+    matched = ""
+    allowed = "0123456789+-.eE"
+    for index, char in enumerate(text):
+        if char in allowed and not (char in "+-" and index > 0 and text[index - 1] not in "eE"):
+            matched += char
+        else:
+            break
+    try:
+        return float(matched)
+    except ValueError:
+        return 0.0
+
+
+def _hywpy_lower_bound(sequence: Any, value: Any) -> int:
+    return bisect.bisect_left(list(sequence), value)
+
+
+def _hywpy_upper_bound(sequence: Any, value: Any) -> int:
+    return bisect.bisect_right(list(sequence), value)
+
+
+def _hywpy_count(sequence: Any, value: Any) -> int:
+    return list(sequence).count(value)
+
+
+def _hywpy_find(sequence: Any, value: Any) -> int:
+    try:
+        return list(sequence).index(value)
+    except ValueError:
+        return -1
+
+
+def _hywpy_fill(container: Any, value: Any) -> Any:
+    if isinstance(container, list):
+        for index in range(len(container)):
+            container[index] = value
+    return container
+
+
+def _hywpy_reverse(container: Any) -> Any:
+    if isinstance(container, list):
+        container.reverse()
+    elif isinstance(container, _CppString):
+        container._chars.reverse()
+    return container
+
+
+def _hywpy_erase_unique(container: Any) -> int:
+    length = _hywpy_unique(container)
+    if isinstance(container, _CppVector):
+        del container[length:]
+    elif isinstance(container, list):
+        del container[length:]
+    return length
+
+
+def _hywpy_exit(code: Any = 0) -> None:
+    raise SystemExit(int(code))
+
+
+def _hywpy_assert(condition: Any, message: Any = "") -> None:
+    if not condition:
+        raise AssertionError(str(message) if message not in (None, "") else "assertion failed")
+
+
+def _hywpy_unique(container: Any) -> int:
+    if not isinstance(container, list) or not container:
+        return 0
+    write = 1
+    for read in range(1, len(container)):
+        if container[read] != container[write - 1]:
+            container[write] = container[read]
+            write += 1
+    return write
+
+
+def _hywpy_accumulate(sequence: Any, initial: Any = 0) -> Any:
+    total = initial
+    for item in sequence:
+        total = total + item
+    return total
+
+
+def _hywpy_iota(container: Any, start: Any = 0) -> None:
+    value = start
+    for index in range(len(container)):
+        container[index] = value
+        value += 1
+
+
+def _hywpy_next_permutation(sequence: Any) -> bool:
+    items = sequence
+    n = len(items)
+    if n < 2:
+        return False
+    i = n - 2
+    while i >= 0 and not (items[i] < items[i + 1]):
+        i -= 1
+    if i < 0:
+        items.reverse()
+        return False
+    j = n - 1
+    while not (items[i] < items[j]):
+        j -= 1
+    items[i], items[j] = items[j], items[i]
+    items[i + 1 :] = reversed(items[i + 1 :])
+    return True
+
+
+def _hywpy_prev_permutation(sequence: Any) -> bool:
+    items = sequence
+    n = len(items)
+    if n < 2:
+        return False
+    i = n - 2
+    while i >= 0 and not (items[i] > items[i + 1]):
+        i -= 1
+    if i < 0:
+        items.reverse()
+        return False
+    j = n - 1
+    while not (items[i] > items[j]):
+        j -= 1
+    items[i], items[j] = items[j], items[i]
+    items[i + 1 :] = reversed(items[i + 1 :])
+    return True
+
+
+def _hywpy_gcd(left: Any, right: Any) -> int:
+    return math.gcd(int(left), int(right))
+
+
+def _hywpy_lcm(left: Any, right: Any) -> int:
+    a = int(left)
+    b = int(right)
+    if a == 0 or b == 0:
+        return 0
+    return abs(a * b) // math.gcd(a, b)
+
+
+_RANDOM = random.Random()
+
+
+def _hywpy_srand(seed: Any) -> None:
+    _RANDOM.seed(int(seed))
+
+
+def _hywpy_rand() -> int:
+    return _RANDOM.randint(0, 32767)
+
+
+RAND_MAX = 32767
+
+
+class _HywpyMersenne:
+    """Simple ``std::mt19937``-like generator."""
+
+    def __init__(self, seed: Any = None) -> None:
+        self._rng = random.Random()
+        if seed is None:
+            self._rng.seed()
+        elif isinstance(seed, (int, float)):
+            self._rng.seed(int(seed) & 0xFFFFFFFF)
+        else:
+            self._rng.seed(str(seed))
+
+    def __call__(self) -> int:
+        return self._rng.getrandbits(32)
+
+    def seed(self, value: Any = None) -> None:
+        self.__init__(value)
+
+    def min(self) -> int:
+        return 0
+
+    def max(self) -> int:
+        return 0xFFFFFFFF
+
+
+class _HywpyUniformInt:
+    def __init__(self, low: Any = 0, high: Any = 0) -> None:
+        self.low = int(low)
+        self.high = int(high)
+
+    def __call__(self, generator: Any = _RANDOM) -> int:
+        rng = generator._rng if isinstance(generator, _HywpyMersenne) else generator
+        return rng.randint(self.low, self.high)
+
+
+class _HywpyUniformReal:
+    def __init__(self, low: Any = 0.0, high: Any = 1.0) -> None:
+        self.low = float(low)
+        self.high = float(high)
+
+    def __call__(self, generator: Any = _RANDOM) -> float:
+        rng = generator._rng if isinstance(generator, _HywpyMersenne) else generator
+        return rng.uniform(self.low, self.high)
+
+
+def _hywpy_mt19937(seed: Any = None) -> _HywpyMersenne:
+    return _HywpyMersenne(seed)
+
+
+def _hywpy_uniform_int(low: Any, high: Any) -> _HywpyUniformInt:
+    return _HywpyUniformInt(low, high)
+
+
+def _hywpy_uniform_real(low: Any, high: Any) -> _HywpyUniformReal:
+    return _HywpyUniformReal(low, high)
+
+
+def _hywpy_seed_from_clock() -> int:
+    return time.perf_counter_ns() & 0xFFFFFFFF
+
+
+def _hywpy_time(_target: Any = None) -> int:
+    return int(time.time())
