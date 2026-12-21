@@ -99,7 +99,7 @@ demo/
 2. 最近的 `.hyproj` 中 `mode = "cpp"` / `"python"` 强制指定。
 3. `.hyproj` 中显式设置的 `host = "cpp"` / `"python"` 在 `mode = "mixed"` 下生效。
 4. 未显式固定宿主时，`.hywpy` 根据内容自动识别：
-   - 呈现 C++ 宿主特征（`python '''...'''` 块、`#include`/`#define` 等预处理行、`int main(...)`、`using namespace std;`、`std::...`、`cout <<` / `cin >>` 等组合）→ 按 **C++ 宿主**处理；空白或仅包含预处理指令的 `.hywpy` 也归入 C++ 宿主并在缺少 `main()` 时报 `E1003`；
+   - 呈现 C++ 宿主特征（`python '''...'''` 块、`#include`/`#define` 等预处理行、`int main(...)`、`using namespace std;`、`std::...`、`cout <<` / `cin >>`、`class`/`struct` 定义、类型声明、`++`/`--` 等）→ 按 **C++ 宿主**处理；空白或仅包含预处理指令的 `.hywpy` 也归入 C++ 宿主并按空脚本处理（`#include` 与 `main()` 均可省略）；
    - 普通 Python 脚本（含普通 `def`、注释或字符串中提及 C++）仍按 **Python 宿主**处理；
    - C++ 宿主进一步区分标准 C++（原生 g++ 编译）与 Python 风格方言（转译为 Python）。
 5. `.py` 始终按 Python 处理；`.cpp` 默认按纯 C++ 处理，若内容含内联 Python `def` 或 `python '''...'''` 块则自动按混合 C++ 宿主处理。
@@ -273,6 +273,22 @@ print(a)
 print(add(3, 5))
 ```
 
+#### 无头文件、无 `main` 的脚本写法
+
+`#include` 等预处理指令与 `int main() { ... }` 在方言中都可以省略：顶层语句会按源码顺序直接转译为 Python 顶层代码执行，函数/类定义仍会按需提升。例如：
+
+```cpp
+// hello.hywpy  →  hywpy run hello.hywpy
+def add(a, b):
+    return a + b
+
+a = 0
+a++
+std::cout << add(a, 5) << std::endl
+```
+
+无需写 `#include <iostream>` 或 `int main()`，输出 `6`。顶层同样支持 `if` / `for` / `while`、`class` / `struct`、`std::cin`（写 `std::cin >> x` 即可）等；需要时仍可保留 `#include` 和 `int main()`，与顶层脚本代码并存。顶层 `return 0` 会被忽略（不产生输出/不以错误退出），顶层 `return 非零表达式` 作为程序退出码。
+
 方言模式的命令行为：
 
 - `check`：转译为 Python 并做语法校验，错误行列映射回原 `.hywpy` / `.cpp`。
@@ -341,8 +357,8 @@ print(add(3, 5))
 
 - 显式 `python '''...'''` 块支持 C++ 宿主顶层字面量声明的 `$var` 插值（`E2001` / `E2002`），既支持带类型的 `const int N = 10;`，也支持顶层无类型字面量赋值 `K = 3`；内联 `def`（`def f(x) { ... }` 或 `def f(x): ...`）同样支持 `$var` 字面量插值。插值扫描会跳过 C++ `//` / `/* ... */` 注释与 Python `#` 注释中的内容，不再因注释里的 `$UNDEF` 误报 `E2001`。
 - `#include`、`#define` 等预处理行与 `using namespace std;` 被忽略；C++ 注释被丢弃。
-- 转译无法处理的写法报 `E1003`（带原始行列、源码片段与插入符）；括号不匹配时会区分圆括号 `()`、方括号 `[]` 与大括号 `{}`，指出未闭合的括号位置并提示实际遇到的结束符；空文件与仅含预处理指令的 `.hywpy` 同样报 `E1003` 缺少 `main()`；转译结果与 Python 代码块的语法错误报 `E1002` 并映射回原文件行号。
-- C++ 宿主（包括含 `python '''...'''` 块的 `.cpp`）必须定义 `main()`；无 `main()` 的脚本式内容请改用 Python 宿主或补上空 `int main() { }`。
+- 转译无法处理的写法报 `E1003`（带原始行列、源码片段与插入符）；括号不匹配时会区分圆括号 `()`、方括号 `[]` 与大括号 `{}`，指出未闭合的括号位置并提示实际遇到的结束符；转译结果与 Python 代码块的语法错误报 `E1002` 并映射回原文件行号。
+- C++ 宿主没有 `main()` 要求：省略 `int main()` 时，顶层语句按顺序执行；空文件或仅含 `#include` 的 `.hywpy` 也是合法的空脚本（正常退出，无输出）。需要兼容旧式 C++ 程序时仍可写 `int main() { ... }`。
 - 运行期 Python 异常（`NameError` / `TypeError` / `IndexError` 等）由 CLI 统一格式化为 `error[E6001]` 诊断，不输出内部堆栈或 `.hywpycache` 路径；`hywpy compile` 生成的嵌入可执行文件同样输出 `E6001`，并在 Windows 上转换为与 CLI 一致的 ANSI/CP936 控制台编码（消除重定向/中文环境乱码）。
 
 ---
@@ -473,7 +489,7 @@ error[E4001]: 不支持的跨语言类型 'int*'（函数 'get' 的返回类型�
 |---|---|
 | `E1001` | 未预期的字符 / token（Lark 解析失败、嵌入块缺少结束符） |
 | `E1002` | Python 宿主 / 嵌入 Python 块 / 内联 Python `def` / C++ 宿主转译结果的 Python 语法错误（行列映射回原文） |
-| `E1003` | C++ 宿主转译失败（缺少 `main()`、括号不匹配、`do...while`、控制语句格式错误、孤立 `else` 等） |
+| `E1003` | C++ 宿主转译失败（括号不匹配、`do...while`、控制语句格式错误、孤立 `else`、不支持的复合声明等） |
 | `E2001` | 未声明的 `$变量` 插值 |
 | `E2002` | `$变量` 不是字面量，无法在编译期确定值 |
 | `E3001` | 源文件不存在或无法读取 |
@@ -569,8 +585,8 @@ python -m build
 powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 ```
 
-- 当前共 **516 个测试**通过，整体行覆盖率约 **87%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
-- 测试覆盖前端解析/插值/内联 `def` 提取（含注释跳过）、C++ 宿主 → Python 转译（变量、长整型/字符/可变字符串、自动 `global`、块作用域与循环变量作用域、函数提升、`class`/`struct` 字段与方法、`this->`、范围 `for` 引用写回、内建函数防遮蔽、下标自增表达式（含多级嵌套下标）、STL 容器/算法与字符串辅助、整数截断除模、控制流、Python 冒号块、输入输出格式化、错误行号映射）、类型编组（`const char*`、`char`、`size_t` 等）、绑定生成（单层/嵌套命名空间子模块与适配 lambda）、g++ 真实编译导入扩展、原生嵌入生成器、标准 C++ / OI 原生编译（STL、指针、结构体、`bits/stdc++.h`）、`compile` 生成独立可执行文件与便携 Python 运行时、`run` 清理缓存与友好运行期错误、冻结运行时引导、内置 g++ 工具链解压缓存、缓存命中与端到端 CLI 子进程测试。
+- 当前共 **525 个测试**通过，整体行覆盖率约 **87%**（目标 ≥ 80%）；无 g++ 的环境会自动跳过编译类用例。
+- 测试覆盖前端解析/插值/内联 `def` 提取（含注释跳过）、C++ 宿主 → Python 转译（变量、长整型/字符/可变字符串、自动 `global`、块作用域与循环变量作用域、函数提升、`class`/`struct` 字段与方法、`this->`、省略头文件与 `main` 的顶层脚本、范围 `for` 引用写回、内建函数防遮蔽、下标自增表达式（含多级嵌套下标）、STL 容器/算法与字符串辅助、整数截断除模、控制流、Python 冒号块、输入输出格式化、错误行号映射）、类型编组（`const char*`、`char`、`size_t` 等）、绑定生成（单层/嵌套命名空间子模块与适配 lambda）、g++ 真实编译导入扩展、原生嵌入生成器、标准 C++ / OI 原生编译（STL、指针、结构体、`bits/stdc++.h`）、`compile` 生成独立可执行文件与便携 Python 运行时、`run` 清理缓存与友好运行期错误、冻结运行时引导、内置 g++ 工具链解压缓存、缓存命中与端到端 CLI 子进程测试。
 - 重新打包 `hywpy.exe` 需要本机安装 MSYS2 UCRT64 g++（`scripts/stage_toolchain.py` 负责精简并压缩工具链）。
 - 提交约定：小步原子提交，每个提交自洽并通过测试，新功能附带测试，使用 Conventional Commits（如 `feat(cli): ...`、`fix(frontend): ...`、`build: ...`、`docs: ...`）。
 
@@ -600,6 +616,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 - [x] 标准 C++ / OI 竞赛写法原生 g++ 编译（指针、STL、结构体、模板、Lambda、`bits/stdc++.h` 等）
 - [x] C++ 宿主自动区分标准 C++ 原生编译与 Python 风格转译
 - [x] 方言函数自动 `global`、Python 冒号缩进控制流、大括号 `def`、`class` / `struct` 字段与方法、嵌套下标自增、`char` 整数提升与内建防遮蔽
+- [x] 方言支持省略 `#include` 与 `int main()` 的顶层脚本写法
 - [x] `hywpy compile` 生成独立原生 `.exe` 或带便携 Python 运行时的 `.exe`
 - [x] `hywpy run` 执行后自动清理 `.hywpycache/`（及旧名 `.hywcache/`）
 - [x] PyInstaller 打包 `hywpy.exe`，内置完整 Python 标准库、Tcl/Tk、运行依赖与 g++ 工具链
