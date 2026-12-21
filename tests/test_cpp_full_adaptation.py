@@ -1,0 +1,570 @@
+"""End-to-end tests for the extended C++ compatibility layer (file IO, sleep, STL, arrays...)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from hywpy.frontend import interpolate_module, parse, transpile_cpp_host
+from hywpy.runtime import cin
+from hywpy.runtime import io as runtime_io
+
+
+def _run(
+    source: str,
+    *,
+    stdin: str = "",
+    filename: str = "probe.hywpy",
+    argv: tuple[str, ...] = (),
+):
+    module = parse(source, host="cpp", filename=filename)
+    generated = transpile_cpp_host(module, block_codes=interpolate_module(module))
+    output = io.StringIO()
+    old_stdin = sys.stdin
+    old_stdout = sys.stdout
+    old_argv = sys.argv
+    sys.stdin = io.StringIO(stdin)
+    sys.argv = ["main.py", *argv]
+    cin.reset()
+    try:
+        with contextlib.redirect_stdout(output):
+            exec(compile(generated.source, "<generated>", "exec"), {"__name__": "__main__"})
+    finally:
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
+        sys.stdin = old_stdin
+        sys.stdout = old_stdout
+        sys.argv = old_argv
+        cin.reset()
+        runtime_io._hywpy_reset_ios_flags()
+    return output.getvalue()
+
+
+def _run_cli(cwd: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    return subprocess.run(
+        [sys.executable, "-m", "hywpy", *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        cwd=cwd,
+        env=env,
+    )
+
+
+def test_file_stream_read_write_getline_and_extraction_loop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    output = _run(
+        """
+        std::ofstream fout("data.txt")
+        fout << "3 4" << std::endl
+        fout << "hello world" << std::endl
+        fout.close()
+
+        std::ifstream fin("data.txt")
+        int a = 0
+        int b = 0
+        fin >> a >> b
+        std::string line
+        getline(fin, line)
+        std::cout << a + b << " " << line << std::endl
+
+        std::ifstream counter("data.txt")
+        int total = 0
+        int value = 0
+        while (counter >> value) { total = total + value }
+        std::cout << total << std::endl
+        """
+    )
+
+    assert output == "7 hello world\n7\n"
+    assert (tmp_path / "data.txt").read_text(encoding="utf-8") == "3 4\nhello world\n"
+
+
+def test_ifstream_open_is_open_fail_and_eof(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "in.txt").write_text("10 20\n", encoding="utf-8")
+    output = _run(
+        """
+        std::ifstream fin
+        fin.open("in.txt")
+        std::cout << fin.is_open() << std::endl
+        int a = 0
+        int b = 0
+        fin >> a >> b
+        std::cout << a + b << std::endl
+        fin.close()
+        std::cout << fin.is_open() << std::endl
+        std::ifstream missing("does_not_exist_zz.txt")
+        if (!missing) { std::cout << "missing" << std::endl }
+        """
+    )
+
+    assert output == "1\n30\n0\nmissing\n"
+
+
+def test_freopen_redirects_cin_and_cout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "in.txt").write_text("21\n", encoding="utf-8")
+    output = _run(
+        """
+        freopen("in.txt", "r", stdin)
+        freopen("out.txt", "w", stdout)
+        int a = 0
+        std::cin >> a
+        std::cout << a * 2 << std::endl
+        """
+    )
+
+    assert output == ""
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "42\n"
+
+
+def test_cstdio_fopen_fscanf_fprintf_scanf_printf_sprintf_sscanf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "c.txt").write_text("2 3\n", encoding="utf-8")
+    output = _run(
+        """
+        #include <cstdio>
+        FILE *fp = fopen("c.txt", "r")
+        int a = 0
+        int b = 0
+        fscanf(fp, "%d%d", &a, &b)
+        fclose(fp)
+        FILE *out = fopen("out.txt", "w")
+        fprintf(out, "sum=%d\\n", a + b)
+        fclose(out)
+        printf("printf=%d %d\\n", a, b)
+        char buf[32]
+        sprintf(buf, "%d-%s", 42, "x")
+        std::cout << buf << std::endl
+        int n = 0
+        char word[20]
+        sscanf("17 ok", "%d %s", &n, word)
+        std::cout << n << " " << word << std::endl
+        """
+    )
+
+    assert output == "printf=2 3\n42-x\n17 ok\n"
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "sum=5\n"
+
+
+def test_scanf_reads_stdin_values() -> None:
+    output = _run(
+        """
+        int n = 0
+        int m = 0
+        scanf("%d %d", &n, &m)
+        printf("%d\\n", n * m)
+        """,
+        stdin="6 7\n",
+    )
+
+    assert output == "42\n"
+
+
+def test_stringstream_and_iostream_manipulators() -> None:
+    output = _run(
+        """
+        #include <sstream>
+        std::stringstream ss
+        ss << 12 << " " << 34
+        int a = 0
+        int b = 0
+        ss >> a >> b
+        std::cout << a + b << std::endl
+
+        std::ostringstream oss
+        oss << "x=" << 5
+        std::string text = oss.str()
+        std::cout << text << std::endl
+
+        std::istringstream iss("8 9")
+        iss >> a >> b
+        std::cout << a * b << std::endl
+
+        double pi = 3.1415926
+        std::cout << std::fixed << std::setprecision(2) << pi << std::endl
+        std::cout << std::setw(5) << 42 << std::endl
+        std::cout << std::hex << 255 << std::dec << " " << 10 << std::endl
+        """
+    )
+
+    # Stringstream starts at the beginning in this dialect (no seekg needed).
+    assert "46\nx=5\n72\n3.14\n   42\nff 10\n" == output
+
+
+def test_sleep_and_chrono_timing() -> None:
+    start = time.perf_counter()
+    output = _run(
+        """
+        #include <thread>
+        #include <chrono>
+        auto begin = std::chrono::steady_clock::now()
+        Sleep(10)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5))
+        std::this_thread::sleep_for(5ms)
+        usleep(2000)
+        auto finish = std::chrono::steady_clock::now()
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(finish - begin)
+        std::cout << (elapsed.count() >= 15) << std::endl
+        int c = clock()
+        std::cout << (c >= 0) << " " << CLOCKS_PER_SEC << std::endl
+        """
+    )
+    wall = time.perf_counter() - start
+
+    assert output == "1\n1 1000\n"
+    assert wall >= 0.015
+
+
+def test_random_srand_rand_mt19937_uniform_distribution() -> None:
+    output = _run(
+        """
+        #include <random>
+        std::mt19937 rng(12345)
+        std::uniform_int_distribution<int> dist(1, 10)
+        int x = dist(rng)
+        std::cout << (x >= 1 && x <= 10) << std::endl
+        srand(1)
+        int a = rand() % 100
+        std::cout << (a >= 0 && a < 100) << " " << RAND_MAX << std::endl
+        """
+    )
+
+    assert output == "1\n1 32767\n"
+
+
+def test_queue_stack_priority_queue_deque_multiset_unordered_bitset() -> None:
+    output = _run(
+        """
+        #include <queue>
+        #include <stack>
+        #include <deque>
+        #include <set>
+        #include <unordered_set>
+        #include <unordered_map>
+        #include <bitset>
+        std::queue<int> q
+        q.push(1)
+        q.push(2)
+        std::cout << q.front() << q.back() << q.size() << std::endl
+        q.pop()
+        std::cout << q.front() << q.empty() << std::endl
+
+        std::stack<int> st
+        st.push(3)
+        st.push(5)
+        std::cout << st.top() << st.size() << std::endl
+        st.pop()
+        std::cout << st.top() << st.empty() << std::endl
+
+        std::priority_queue<int> pq
+        pq.push(3)
+        pq.push(9)
+        pq.push(5)
+        std::cout << pq.top() << std::endl
+        pq.pop()
+        std::cout << pq.top() << std::endl
+
+        std::priority_queue<int, std::vector<int>, std::greater<int>> minq
+        minq.push(3)
+        minq.push(9)
+        minq.push(5)
+        std::cout << minq.top() << std::endl
+
+        std::deque<int> dq
+        dq.push_back(1)
+        dq.push_front(0)
+        dq.push_back(2)
+        std::cout << dq.front() << dq.back() << dq.size() << std::endl
+
+        std::multiset<int> ms
+        ms.insert(3)
+        ms.insert(1)
+        ms.insert(3)
+        std::cout << ms.count(3) << ms.size() << " "
+        for (auto x : ms) { std::cout << x }
+        std::cout << std::endl
+
+        std::unordered_map<std::string, int> um
+        um["x"] = 5
+        um["y"] += 2
+        std::cout << um["x"] + um["y"] + um["z"] << std::endl
+        std::unordered_set<int> us
+        us.insert(4)
+        us.insert(4)
+        us.insert(5)
+        std::cout << us.size() << us.count(4) << std::endl
+
+        std::bitset<8> bs
+        bs.set(2)
+        bs.set(5)
+        std::cout << bs.count() << bs[2] << bs[0] << bs.to_string() << std::endl
+        """
+    )
+
+    assert output == "122\n20\n52\n30\n9\n5\n3\n023\n23 133\n7\n21\n21000100100\n"
+
+
+def test_pair_vector_sort_and_algorithms() -> None:
+    output = _run(
+        """
+        #include <vector>
+        #include <algorithm>
+        #include <numeric>
+        std::pair<int, std::string> p = {2, "b"}
+        std::cout << p.first << p.second << std::endl
+        std::vector<std::pair<int, int>> pairs = {{3, 1}, {1, 2}, {2, 0}}
+        std::sort(pairs.begin(), pairs.end())
+        std::cout << pairs[0].first << pairs[1].first << pairs[2].first << std::endl
+
+        std::vector<int> v = {5, 1, 3, 1, 2}
+        std::sort(v.begin(), v.end())
+        std::reverse(v.begin(), v.end())
+        std::cout << v[0] << v[4] << std::endl
+        std::vector<int> sorted = {1, 2, 2, 3, 5}
+        std::cout << (std::lower_bound(sorted.begin(), sorted.end(), 3) - sorted.begin()) << " "
+        std::cout << (std::upper_bound(sorted.begin(), sorted.end(), 3) - sorted.begin()) << " "
+        std::cout << std::accumulate(sorted.begin(), sorted.end(), 0) << std::endl
+        std::fill(sorted.begin(), sorted.end(), 4)
+        std::cout << sorted[0] << sorted[4] << std::endl
+        std::cout << std::count(sorted.begin(), sorted.end(), 4) << std::endl
+        std::vector<int> unique_v = {1, 2, 2, 3, 3, 3}
+        int n = std::unique(unique_v.begin(), unique_v.end()) - unique_v.begin()
+        std::cout << n << " " << unique_v[0] << unique_v[1] << unique_v[2] << std::endl
+        std::vector<int> perm = {1, 2, 3}
+        next_permutation(perm.begin(), perm.end())
+        std::cout << perm[0] << perm[1] << perm[2] << std::endl
+        std::vector<int> seq(5)
+        std::iota(seq.begin(), seq.end(), 1)
+        std::cout << seq[0] << seq[4] << std::endl
+        std::cout << std::gcd(12, 18) << " " << std::lcm(4, 6) << std::endl
+        """
+    )
+
+    assert output == "2b\n123\n51\n3 4 13\n44\n5\n3 123\n132\n15\n6 12\n"
+
+
+def test_string_cmath_cctype_and_cstring_helpers() -> None:
+    output = _run(
+        """
+        #include <string>
+        #include <cmath>
+        #include <cstring>
+        #include <cctype>
+        std::string s = "hello"
+        s.append(" world")
+        s.insert(5, ",")
+        std::cout << s << " " << s.size() << " " << s.substr(0, 5) << " "
+        std::cout << s.find("world") << " " << s.empty() << std::endl
+        s.erase(5, 1)
+        std::cout << s << " " << (s + "!") << std::endl
+        std::cout << std::sqrt(16.0) << " " << std::pow(2, 10) << " "
+        std::cout << std::fabs(-3.5) << " " << std::floor(2.9) << " "
+        std::cout << std::ceil(2.1) << " " << std::max(3, 7) << " " << std::min(3, 7) << std::endl
+        std::cout << strlen("abc") << " " << strcmp("a", "b") << " "
+        std::cout << (isdigit('7') != 0) << " " << tolower('A') << " " << toupper('b') << std::endl
+        std::cout << atoi("42") << " " << stoi("17") << " " << stod("2.5") << std::endl
+        """
+    )
+
+    assert output == (
+        "hello, world 12 hello 7 0\nhello world hello world!\n"
+        "4 1024 3.5 2 3 7 3\n3 -1 1 a B\n42 17 2.5\n"
+    )
+
+
+def test_arrays_pointers_references_new_delete() -> None:
+    output = _run(
+        """
+        int a[5]
+        for (int i = 0; i < 5; i++) { a[i] = i * i }
+        std::cout << a[0] << a[4] << std::endl
+        int b[3] = {7, 8, 9}
+        std::cout << b[0] + b[1] + b[2] << std::endl
+        int m[2][3] = {{1, 2, 3}, {4, 5, 6}}
+        std::cout << m[1][2] << m[0][1] << std::endl
+        int c[] = {4, 5}
+        std::cout << c[1] << std::endl
+
+        int x = 5
+        int *p = &x
+        *p = 7
+        std::cout << x << " " << *p << std::endl
+        (*p)++
+        std::cout << x << std::endl
+        int &r = x
+        r = 9
+        std::cout << x << " " << r << std::endl
+        int *q = new int(3)
+        *q = *q + 4
+        std::cout << *q << std::endl
+        delete q
+        """
+    )
+
+    assert output == "016\n24\n62\n5\n7 7\n8\n9 9\n7\n"
+
+
+def test_switch_do_while_and_macros() -> None:
+    output = _run(
+        """
+        #define MOD 1000000007
+        #define LIMIT 5
+        #define EXTRA LIMIT + 2
+        std::cout << MOD << " " << LIMIT << " " << EXTRA << std::endl
+        int n = 3
+        for (int i = 0; i < n; i++) {
+            switch (i) {
+                case 0: std::cout << "zero "; break
+                case 1: std::cout << "one "; break
+                default: std::cout << "other "
+            }
+        }
+        std::cout << std::endl
+        int x = 0
+        int sum = 0
+        do { sum = sum + x; x++ } while (x < 3)
+        std::cout << sum << " " << x << std::endl
+        std::cout << INT_MAX << " " << EOF << std::endl
+        """
+    )
+
+    assert output == "1000000007 5 7\nzero one other \n3 3\n2147483647 -1\n"
+
+
+def test_typedef_using_enum_sort_comparator_and_unique_erase() -> None:
+    output = _run(
+        """
+        typedef long long ll
+        using pii = std::pair<int, int>
+        enum Color { RED, GREEN = 5, BLUE }
+        ll big = 100
+        pii p = {3, 4}
+        Color c = Color::GREEN
+        std::cout << big << " " << p.first + p.second << " "
+        std::cout << RED << " " << GREEN << " " << BLUE << " " << c << std::endl
+
+        std::vector<int> v = {1, 2, 2, 3, 3, 3}
+        v.erase(std::unique(v.begin(), v.end()), v.end())
+        std::cout << v.size() << " "
+        for (auto x : v) { std::cout << x }
+        std::cout << std::endl
+
+        std::vector<int> nums = {3, 1, 2}
+        std::sort(nums.begin(), nums.end(), std::greater<int>())
+        std::cout << nums[0] << nums[1] << nums[2] << std::endl
+        std::sort(nums.begin(), nums.end(), std::less<int>())
+        std::cout << nums[0] << nums[1] << nums[2] << std::endl
+        """
+    )
+
+    assert output == "100 7 0 5 6 5\n3 123\n321\n123\n"
+
+
+def test_unpinned_headerless_file_io_and_sleep_script_cli(
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+) -> None:
+    del pytestconfig
+    source = tmp_path / "io_sleep.hywpy"
+    source.write_text(
+        'std::ofstream fout("out.txt")\n'
+        'fout << "value=" << 42 << std::endl\n'
+        "fout.close()\n"
+        "Sleep(5)\n"
+        'std::ifstream fin("out.txt")\n'
+        "std::string line\n"
+        "getline(fin, line)\n"
+        "std::cout << line << std::endl\n",
+        encoding="utf-8",
+    )
+
+    checked = _run_cli(tmp_path, "check", str(source))
+    assert checked.returncode == 0, checked.stderr
+    assert "C++ 已转译为" in checked.stdout
+
+    ran = _run_cli(tmp_path, "run", str(source))
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == "value=42\n"
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "value=42\n"
+    assert not (tmp_path / ".hywpycache").exists()
+
+
+def test_runtime_stream_and_container_classes_directly() -> None:
+    from hywpy.runtime import (
+        _CppBitset,
+        _CppDeque,
+        _CppMultiSet,
+        _CppPair,
+        _CppPriorityQueue,
+        _CppQueue,
+        _CppStack,
+        _CppString,
+        _hywpy_array,
+        _hywpy_ifstream,
+        _hywpy_ofstream,
+        _hywpy_stringstream,
+    )
+
+    assert _CppPair(1, 2) < _CppPair(2, 0)
+    assert _CppString("ab").append("c") == "abc"
+    queue = _CppQueue([1, 2])
+    queue.push(3)
+    assert queue.front() == 1 and queue.back() == 3 and queue.size() == 3
+    stack = _CppStack([1])
+    stack.push(4)
+    assert stack.top() == 4 and stack.size() == 2
+    pq = _CppPriorityQueue([3, 9, 5])
+    assert pq.top() == 9
+    minq = _CppPriorityQueue([3, 9, 5], min_heap=True)
+    assert minq.top() == 3
+    dq = _CppDeque([1])
+    dq.push_front(0)
+    assert list(dq) == [0, 1]
+    ms = _CppMultiSet([3, 1, 3])
+    assert list(ms) == [1, 3, 3] and ms.count(3) == 2
+    bits = _CppBitset(8, 0)
+    bits.set(2)
+    assert bits.to_string() == "00000100" and bits.count() == 1
+    array = _hywpy_array([2, 2], [[1, 2], [3, 4]])
+    assert array[1][0] == 3
+    stream = _hywpy_stringstream()
+    stream << 5 << " " << 6
+    assert stream.read_int() == 5 and stream.read_int() == 6
+
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as directory:
+        target = Path(directory) / "sample.txt"
+        writer = _hywpy_ofstream(target)
+        writer << "hello" << runtime_io._to_str(123)
+        writer.close()
+        reader = _hywpy_ifstream(target)
+        assert reader.getline() == "hello123"
+        reader.close()
