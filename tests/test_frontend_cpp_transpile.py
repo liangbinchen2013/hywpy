@@ -473,16 +473,11 @@ def test_transpile_source_map_tracks_original_lines() -> None:
     assert generated.original_line(print_index) == 8
 
 
-def test_transpile_missing_main_raises_e1003() -> None:
-    with pytest.raises(HywpyError) as excinfo:
-        _transpile("python '''\nprint(1)\n'''\nint helper() { return 1; }\n")
+def test_transpile_script_without_main_runs_top_level_code() -> None:
+    generated = _transpile("python '''\nprint(1)\n'''\nint helper() { return 1; }\n")
 
-    error = excinfo.value
-    assert error.code == "E1003"
-    assert "缺少 main()" in error.message
-    assert error.span is not None
-    assert error.span.line == 1
-    assert "C++ 宿主程序必须定义" in (error.hint or "")
+    assert "def helper():" in generated.source
+    assert _execute(generated) == "1\n"
 
 
 def test_transpile_unclosed_brace_reports_opening_span() -> None:

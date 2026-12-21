@@ -792,15 +792,6 @@ class _Transpiler:
                 continue
             self._parse_statement(0, in_function=False)
         self._flush_raw_before(10**9)
-        if not self._saw_main:
-            raise self._error_at_line(
-                1,
-                "C++ 宿主代码缺少 main() 函数定义",
-                hint=(
-                    "C++ 宿主程序必须定义 int main(...) 作为入口函数；"
-                    "hywpy 会把它转译为 Python 顶层代码执行"
-                ),
-            )
         return self._render()
 
     # ------------------------------------------------------------------ tokens
