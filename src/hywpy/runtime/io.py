@@ -596,6 +596,24 @@ class _CppString:
         else:
             self._chars.extend([self._normalize_char(value)] * (target - len(self._chars)))
 
+    def starts_with(self, value: Any) -> bool:
+        return str(self).startswith(str(value))
+
+    def ends_with(self, value: Any) -> bool:
+        return str(self).endswith(str(value))
+
+    def remove_prefix(self, count: int) -> None:
+        del self._chars[: max(0, int(count))]
+
+    def remove_suffix(self, count: int) -> None:
+        amount = max(0, int(count))
+        if amount:
+            del self._chars[max(0, len(self._chars) - amount) :]
+
+
+def _hywpy_string_view(value: Any = "") -> _CppString:
+    return _hywpy_string(value)
+
 
 def _hywpy_string(value: Any = "", count: Any = None) -> _CppString:
     if count is not None:

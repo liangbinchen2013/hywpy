@@ -468,6 +468,26 @@ def test_setfill_and_boolalpha_manipulators() -> None:
     assert output == "***42|**7\n1 0 true false 1 0\n0009\n"
 
 
+def test_string_view_helpers() -> None:
+    output = _run(
+        """
+        std::string base = "hello world"
+        std::string_view sv = base
+        std::string_view literal = "abcdef"
+        std::string_view copied = std::string_view("xyz")
+        std::cout << sv.size() << " " << sv.substr(6) << " " << sv.find("world") << std::endl
+        std::cout << sv.starts_with("he") << " " << sv.ends_with("ld") << " "
+        std::cout << literal.starts_with("ab") << " " << literal.ends_with("ef") << std::endl
+        sv.remove_prefix(6)
+        std::cout << sv << " " << sv.size() << std::endl
+        sv.remove_suffix(2)
+        std::cout << sv << " " << sv.size() << " " << copied << " " << copied.size() << std::endl
+        """
+    )
+
+    assert output == "11 world 6\n1 1 1 1\nworld 5\nwor 3 xyz 3\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

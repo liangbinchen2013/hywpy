@@ -114,6 +114,7 @@ _TYPE_ATOMS = frozenset(
         "uint32_t",
         "uint64_t",
         "string",
+        "string_view",
         "FILE",
         "ifstream",
         "ofstream",
@@ -329,6 +330,7 @@ _MATH_FUNCTIONS = {
     "inf": None,
 }
 _STD_RUNTIME_FUNCTIONS = {
+    "string_view": "_hywpy_string_view",
     "make_pair": "_hywpy_make_pair",
     "make_tuple": "_hywpy_tuple",
     "tie": "_hywpy_tuple",
@@ -5421,8 +5423,9 @@ class _Transpiler:
                     pieces.append(_builtin_attr("str"))
                     index += 3
                     continue
-                if member == "string":
-                    pieces.append(_rt_attr("_hywpy_string"))
+                if member in {"string", "string_view"}:
+                    helper = "_hywpy_string_view" if member == "string_view" else "_hywpy_string"
+                    pieces.append(_rt_attr(helper))
                     index += 3
                     continue
                 if member in _MATH_FUNCTIONS and _MATH_FUNCTIONS[member] is not None:
@@ -6412,7 +6415,7 @@ def _type_category(tokens: list[CppToken]) -> str:
         return "bool"
     if names & {"float", "double"}:
         return "float"
-    if "string" in names:
+    if "string" in names or "string_view" in names:
         return "string"
     if names & _PYTHON_INT_TYPES:
         return "int"
