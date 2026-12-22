@@ -488,6 +488,39 @@ def test_string_view_helpers() -> None:
     assert output == "11 world 6\n1 1 1 1\nworld 5\nwor 3 xyz 3\n"
 
 
+def test_stringstream_clear_seekg_tellg() -> None:
+    output = _run(
+        """
+        std::stringstream ss("10 20 30")
+        int a = 0, b = 0, value = 0
+        ss >> a >> b
+        std::cout << a << " " << b << " " << ss.good() << " " << ss.eof() << std::endl
+        int count = 0
+        while (ss >> value) { count += 1 }
+        std::cout << count << " " << ss.eof() << " " << ss.fail() << " " << ss.good() << std::endl
+        ss.clear()
+        std::cout << ss.good() << " " << ss.eof() << " " << ss.fail() << " " << std::endl
+        ss.seekg(0)
+        int x = 0
+        ss >> x
+        std::cout << x << " " << ss.tellg() << std::endl
+        ss.str("40 50")
+        ss.clear()
+        int p = 0, q = 0
+        ss >> p >> q
+        std::cout << p << " " << q << " " << ss.tellg() << std::endl
+        std::istringstream iss("7 8")
+        int r = 0
+        iss >> r
+        std::ostringstream oss
+        oss << "ok " << r
+        std::cout << oss.str() << std::endl
+        """
+    )
+
+    assert output == ("10 20 1 0\n1 1 1 0\n1 0 0 \n10 8\n40 50 5\nok 7\n")
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

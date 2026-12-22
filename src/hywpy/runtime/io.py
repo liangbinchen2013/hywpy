@@ -2230,6 +2230,8 @@ class _HywpyStream(_Cin):
 
     def clear(self) -> None:
         self._fail = False
+        self._eof = False
+        self._buffer.clear()
 
     def read(self, count: int = -1) -> Any:
         if self._file is None:
@@ -2266,7 +2268,7 @@ class _HywpyStringStream(_HywpyStream):
         return True
 
     def good(self) -> bool:
-        return True
+        return not self._fail and not self._eof
 
     def fail(self) -> bool:
         return self._fail
