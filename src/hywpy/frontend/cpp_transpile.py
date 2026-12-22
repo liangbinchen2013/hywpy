@@ -2871,6 +2871,8 @@ class _Transpiler:
     ) -> tuple[str, str] | None:
         if not init or len(condition) < 3 or not step:
             return None
+        if len(_split_top_level(init, ",", angle_aware=True)) > 1:
+            return None
         split = _find_top_level_assignment(init)
         if split is None or split[1] != "=":
             return None

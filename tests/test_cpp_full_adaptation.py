@@ -832,6 +832,26 @@ def test_multistatement_lambdas() -> None:
     assert output == "15\n19 7\n13524\n30\n"
 
 
+def test_multi_variable_c_style_for_loops() -> None:
+    output = _run(
+        """
+        int total = 0
+        for (int i = 1, j = 0; i < 4; ++i) {
+            j += i
+            total += j
+        }
+        std::cout << total << std::endl
+        int steps = 0
+        for (int i = 0, j = 3; i < j; i++, j--) {
+            steps++
+        }
+        std::cout << steps << std::endl
+        """
+    )
+
+    assert output == "10\n2\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """
