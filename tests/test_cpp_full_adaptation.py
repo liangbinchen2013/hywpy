@@ -548,6 +548,38 @@ def test_lambda_expressions_and_custom_sort_comparators() -> None:
     assert output == ("54311\n11345\n54311\n11345\n4321\n123\n7 120 42\n")
 
 
+def test_tuple_structured_bindings_and_tie() -> None:
+    output = _run(
+        """
+        std::tuple<int, std::string, int> t = {1, "hi", 3}
+        std::cout << std::get<0>(t) << " " << std::get<1>(t) << " "
+        std::cout << std::get<2>(t) << std::endl
+        auto t2 = std::make_tuple(4, 5, 6)
+        auto [a, b, c] = t2
+        std::cout << a + b + c << std::endl
+        int x = 0
+        int y = 0
+        std::tie(x, y) = std::make_tuple(8, 9)
+        std::cout << x << y << std::endl
+        std::vector<std::pair<int, int>> vp = {{1, 2}, {3, 4}}
+        for (auto& [p, q] : vp) {
+            std::cout << p + q << " "
+        }
+        std::cout << std::endl
+        std::map<std::string, int> mp
+        mp["b"] = 2
+        mp["a"] = 1
+        for (auto& [k, v] : mp) {
+            std::cout << k << v << " "
+            v += 10
+        }
+        std::cout << std::endl << mp["a"] << mp["b"] << std::endl
+        """
+    )
+
+    assert output == "1 hi 3\n15\n89\n3 7 \na1 b2 \n1112\n"
+
+
 def test_extended_stl_algorithms_and_comparators() -> None:
     output = _run(
         """

@@ -1135,6 +1135,10 @@ def _hywpy_make_pair(first: Any, second: Any) -> _CppPair:
     return _CppPair(first, second)
 
 
+def _hywpy_tuple(*items: Any) -> tuple[Any, ...]:
+    return tuple(items)
+
+
 class _CppQueue:
     """``std::queue`` wrapper."""
 

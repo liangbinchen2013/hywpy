@@ -326,6 +326,8 @@ _MATH_FUNCTIONS = {
 }
 _STD_RUNTIME_FUNCTIONS = {
     "make_pair": "_hywpy_make_pair",
+    "make_tuple": "_hywpy_tuple",
+    "tie": "_hywpy_tuple",
     "strlen": "_hywpy_strlen",
     "strcmp": "_hywpy_strcmp",
     "strncmp": "_hywpy_strncmp",
@@ -2199,6 +2201,13 @@ class _Transpiler:
         with self._loop_scope():
             self._parse_body(indent + 1, in_function=in_function)
 
+    def _structured_iterable_kind(self, tokens: list[CppToken]) -> str | None:
+        if len(tokens) != 1 or tokens[0].kind != "id":
+            return None
+        name = tokens[0].text
+        resolved = self._resolve_name(name)
+        return self._var_containers.get(resolved) or self._var_containers.get(name)
+
     def _parse_for(self, indent: int, *, in_function: bool) -> None:
         keyword = self._advance()
         if self._peek() is None or self._peek().text != "(":
@@ -2236,6 +2245,39 @@ class _Transpiler:
         colon_parts = _split_top_level(header, ":")
         if len(colon_parts) == 2:
             left, right = colon_parts
+            structured = _parse_structured_binding_lhs(left)
+            if structured is not None:
+                names, _type_tokens = structured
+                iterable = self._translate_expr(right)
+                kind = self._structured_iterable_kind(right)
+                if kind in {"map", "unordered_map"}:
+                    self._scope_counter += 1
+                    key_name = f"_hywpy_key_{self._scope_counter}"
+                    self._emit(
+                        f"for {key_name} in {_builtin_attr('sorted')}({iterable}):",
+                        keyword.line,
+                        indent,
+                    )
+                    bindings: dict[str, str] = {}
+                    if names:
+                        bindings[names[0]] = key_name
+                    for extra_name in names[1:]:
+                        bindings[extra_name] = f"{iterable}[{key_name}]"
+                    with self._block_scope(bindings):
+                        with self._loop_scope():
+                            self._parse_body(indent + 1, in_function=in_function)
+                    return
+                targets = [self._loop_target_name(name) for name in names]
+                bindings = {name: target for name, target in zip(names, targets, strict=True)}
+                self._emit(
+                    f"for {', '.join(targets)} in {iterable}:",
+                    keyword.line,
+                    indent,
+                )
+                with self._block_scope(bindings):
+                    with self._loop_scope():
+                        self._parse_body(indent + 1, in_function=in_function)
+                return
             name = _declarator_name(left)
             if name is None:
                 raise self._error(keyword, "无法识别 for 循环中的变量名")
@@ -2846,6 +2888,25 @@ class _Transpiler:
         self._pointer_targets[target] = target
         return [f"{target} = {self._translate_expr(rhs)}"]
 
+    def _tie_assignment_targets(self, tokens: list[CppToken]) -> list[str] | None:
+        start = 0
+        if len(tokens) >= 2 and tokens[0].text == "std" and tokens[1].text == "::":
+            start = 2
+        if (
+            start + 1 >= len(tokens)
+            or tokens[start].kind != "id"
+            or tokens[start].text != "tie"
+            or tokens[start + 1].text != "("
+        ):
+            return None
+        close = _find_matching(tokens, start + 1, "(", ")")
+        if close != len(tokens) - 1:
+            return None
+        args = _split_top_level(tokens[start + 2 : close], ",")
+        if not args or any(not _is_lvalue(arg) for arg in args):
+            return None
+        return [self._translate_expr(arg) for arg in args]
+
     def _translate_simple_tokens(
         self,
         tokens: list[CppToken],
@@ -3012,6 +3073,20 @@ class _Transpiler:
         assignment = _find_top_level_assignment(tokens)
         if assignment is not None:
             lhs, operator, rhs = assignment
+            structured = _parse_structured_binding_lhs(lhs)
+            if structured is not None:
+                names, type_tokens = structured
+                if operator != "=":
+                    raise self._error(
+                        lhs[-1],
+                        f"不支持的结构化绑定赋值运算符 '{operator}'",
+                        hint="结构化绑定请使用 'auto [a, b] = 表达式;' 形式",
+                    )
+                targets = [self._declare_variable(name, type_tokens, None) for name in names]
+                return [f"{', '.join(targets)} = {self._translate_expr(rhs)}"]
+            tie_targets = self._tie_assignment_targets(lhs)
+            if tie_targets is not None and operator == "=":
+                return [f"{', '.join(tie_targets)} = {self._translate_expr(rhs)}"]
             custom_declaration = self._parse_custom_decl_lhs(lhs)
             if custom_declaration is not None:
                 name, _class_name = custom_declaration
@@ -3181,6 +3256,8 @@ class _Transpiler:
         kind = _container_kind(type_tokens)
         if kind in _STREAM_KINDS:
             return _rt_call(f"_hywpy_{kind}")
+        if kind == "tuple":
+            return _rt_call("_hywpy_tuple")
         factory = _CONTAINER_FACTORY.get(kind)
         if factory is not None:
             if kind == "priority_queue":
@@ -3229,6 +3306,8 @@ class _Transpiler:
             return _rt_call("_hywpy_bitset", size)
         if kind == "pair":
             return _rt_call("_hywpy_pair", *(args + ["None", "None"])[:2])
+        if kind == "tuple":
+            return _rt_call("_hywpy_tuple", *args)
         if kind in {
             "vector",
             "deque",
@@ -3286,7 +3365,7 @@ class _Transpiler:
                 brace_kind = "vector_pair"
             rendered = self._translate_container_braces(tokens[1:-1], brace_kind)
             factory = _CONTAINER_FACTORY.get(kind)
-            if kind == "pair":
+            if kind in {"pair", "tuple"}:
                 return rendered
             if factory is not None:
                 if kind in {"set", "unordered_set", "multiset", "map", "unordered_map"}:
@@ -3300,7 +3379,7 @@ class _Transpiler:
             return rendered
         expression = self._translate_expr(tokens)
         factory = _CONTAINER_FACTORY.get(kind)
-        if kind == "pair":
+        if kind in {"pair", "tuple"}:
             return expression
         if factory is not None:
             if kind in {"set", "unordered_set", "multiset", "map", "unordered_map"}:
@@ -3389,6 +3468,8 @@ class _Transpiler:
             if len(parts) == 1:
                 return _rt_call("_hywpy_pair", self._translate_expr(parts[0]), "None")
             return _rt_call("_hywpy_pair")
+        if kind == "tuple":
+            return _rt_call("_hywpy_tuple", *(self._translate_expr(part) for part in parts))
         rendered: list[str] = []
         for part in parts:
             if (
@@ -4272,6 +4353,28 @@ class _Transpiler:
                 return _rt_call("_hywpy_duration_cast", value, repr(unit_names[tokens[start].text]))
         return None
 
+    def _translate_get_call(
+        self,
+        tokens: list[CppToken],
+        index: int,
+    ) -> tuple[str, int] | None:
+        if index + 1 >= len(tokens) or tokens[index + 1].text != "<":
+            return None
+        template_end = _skip_template_args(tokens, index + 1)
+        if template_end is None or template_end >= len(tokens) or tokens[template_end].text != "(":
+            return None
+        index_token = next(
+            (token for token in tokens[index + 2 : template_end - 1] if token.kind == "num"),
+            None,
+        )
+        if index_token is None:
+            return None
+        close = _find_matching(tokens, template_end, "(", ")")
+        if close is None:
+            return None
+        subject = self._translate_expr(tokens[template_end + 1 : close])
+        return f"{subject}[{int(index_token.text)}]", close + 1
+
     def _translate_function_call(
         self,
         tokens: list[CppToken],
@@ -4829,6 +4932,16 @@ class _Transpiler:
                 pieces.append(f"{_builtin_attr('len')}({self._resolve_name(text)})")
                 index += 5
                 continue
+            if (
+                token.kind == "id"
+                and text == "get"
+                and (index == 0 or tokens[index - 1].text not in {".", "->", "::"})
+            ):
+                get_call = self._translate_get_call(tokens, index)
+                if get_call is not None:
+                    pieces.append(get_call[0])
+                    index = get_call[1]
+                    continue
             call = self._translate_function_call(tokens, index)
             if call is not None:
                 pieces.append(call[0])
@@ -4854,6 +4967,12 @@ class _Transpiler:
                 and tokens[index + 2].kind == "id"
             ):
                 member = tokens[index + 2].text
+                if member == "get":
+                    get_call = self._translate_get_call(tokens, index + 2)
+                    if get_call is not None:
+                        pieces.append(get_call[0])
+                        index = get_call[1]
+                        continue
                 if (
                     member == "string"
                     and index + 4 < count
@@ -4946,6 +5065,7 @@ class _Transpiler:
                     member
                     in {
                         "pair",
+                        "tuple",
                         "vector",
                         "deque",
                         "list",
@@ -4971,6 +5091,13 @@ class _Transpiler:
                                     "_hywpy_pair",
                                     self._translate_expr(args[0]),
                                     self._translate_expr(args[1]),
+                                )
+                            )
+                        elif member == "tuple":
+                            pieces.append(
+                                _rt_call(
+                                    "_hywpy_tuple",
+                                    *(self._translate_expr(arg) for arg in args if arg),
                                 )
                             )
                         else:
@@ -5393,9 +5520,15 @@ def _declared_names(tokens: list[CppToken]) -> tuple[str, ...]:
     if assignment is not None:
         lhs, operator, _rhs = assignment
         if operator == "=":
+            structured = _parse_structured_binding_lhs(lhs)
+            if structured is not None:
+                return structured[0]
             declaration = _parse_decl_lhs(lhs)
             if declaration is not None:
                 return (declaration[0],)
+    structured = _parse_structured_binding_lhs(tokens)
+    if structured is not None:
+        return structured[0]
     constructor = _parse_ctor_decl(tokens)
     if constructor is not None:
         return (constructor[0],)
@@ -5676,6 +5809,34 @@ def _parse_array_decl_lhs(
     if not dimensions:
         return None
     return tokens[name_index].text, type_tokens, dimensions
+
+
+def _parse_structured_binding_lhs(
+    tokens: list[CppToken],
+) -> tuple[tuple[str, ...], list[CppToken]] | None:
+    if len(tokens) < 5 or tokens[-1].text != "]":
+        return None
+    open_index: int | None = None
+    for index, token in enumerate(tokens):
+        if token.text == "[":
+            open_index = index
+            break
+    if open_index is None or open_index == 0:
+        return None
+    if _find_matching(tokens, open_index, "[", "]") != len(tokens) - 1:
+        return None
+    type_tokens = tokens[:open_index]
+    if not _is_type_spec(type_tokens):
+        return None
+    inner = tokens[open_index + 1 : -1]
+    names: list[str] = []
+    for part in _split_top_level(inner, ","):
+        if len(part) != 1 or part[0].kind != "id":
+            return None
+        names.append(part[0].text)
+    if len(names) < 2:
+        return None
+    return tuple(names), type_tokens
 
 
 def _is_pointer_like_type(tokens: list[CppToken]) -> bool:
