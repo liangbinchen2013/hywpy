@@ -3263,6 +3263,46 @@ class _Transpiler:
         else:
             self._stream_vars.pop(target, None)
 
+    def _priority_queue_call(
+        self,
+        type_tokens: list[CppToken],
+        *,
+        items: str | None = None,
+        args: list[str] | None = None,
+    ) -> str:
+        min_heap = _priority_queue_min_heap(type_tokens)
+        comparator = self._priority_queue_comparator_expr(type_tokens)
+        if args is not None:
+            if comparator is not None:
+                if args:
+                    comparator = args[0]
+                if len(args) >= 2:
+                    items = args[1]
+            elif not items and args:
+                items = args[0]
+        return _rt_call(
+            "_hywpy_priority_queue",
+            items or "None",
+            "True" if min_heap else "False",
+            comparator or "None",
+        )
+
+    def _priority_queue_comparator_expr(self, type_tokens: list[CppToken]) -> str | None:
+        comparator = _priority_queue_comparator_tokens(type_tokens)
+        if comparator is None or _priority_queue_builtin_comparator(type_tokens) is not None:
+            return None
+        if len(comparator) >= 2 and comparator[0].text == "std" and comparator[1].text == "::":
+            comparator = comparator[2:]
+        if len(comparator) >= 3 and comparator[0].text == "decltype" and comparator[1].text == "(":
+            close = _find_matching(comparator, 1, "(", ")")
+            if close is not None:
+                comparator = comparator[2:close]
+        if comparator and comparator[0].text == "&":
+            comparator = comparator[1:]
+        if not comparator:
+            return None
+        return self._translate_expr(comparator)
+
     def _default_initializer(self, type_tokens: list[CppToken]) -> str:
         kind = _container_kind(type_tokens)
         if kind in _STREAM_KINDS:
@@ -3272,8 +3312,7 @@ class _Transpiler:
         factory = _CONTAINER_FACTORY.get(kind)
         if factory is not None:
             if kind == "priority_queue":
-                min_heap = _priority_queue_min_heap(type_tokens)
-                return _rt_call(factory, "None", "True" if min_heap else "False")
+                return self._priority_queue_call(type_tokens)
             if kind == "bitset":
                 size = next((token.text for token in type_tokens if token.kind == "num"), "64")
                 return _rt_call(factory, size, "0")
@@ -3306,10 +3345,7 @@ class _Transpiler:
             factory = f"_hywpy_{kind}"
             return _rt_call(factory, *args) if args else _rt_call(factory)
         if kind == "priority_queue":
-            min_heap = _priority_queue_min_heap(type_tokens)
-            if args:
-                return _rt_call("_hywpy_priority_queue", args[0], "True" if min_heap else "False")
-            return _rt_call("_hywpy_priority_queue", "None", "True" if min_heap else "False")
+            return self._priority_queue_call(type_tokens, args=args)
         if kind == "bitset":
             size = next((token.text for token in type_tokens if token.kind == "num"), "64")
             if args:
@@ -3399,10 +3435,9 @@ class _Transpiler:
                     "multimap",
                 }:
                     return _rt_call(factory, rendered)
-                if kind in {"queue", "stack", "priority_queue"}:
-                    min_heap = _priority_queue_min_heap(type_tokens or [])
-                    if kind == "priority_queue":
-                        return _rt_call(factory, rendered, "True" if min_heap else "False")
+                if kind == "priority_queue":
+                    return self._priority_queue_call(type_tokens or [], items=rendered)
+                if kind in {"queue", "stack"}:
                     return _rt_call(factory, rendered)
                 return _rt_call(factory, rendered)
             return rendered
@@ -3422,8 +3457,7 @@ class _Transpiler:
             }:
                 return _rt_call(factory, expression)
             if kind == "priority_queue":
-                min_heap = _priority_queue_min_heap(type_tokens or [])
-                return _rt_call(factory, expression, "True" if min_heap else "False")
+                return self._priority_queue_call(type_tokens or [], items=expression)
             return _rt_call(factory, expression)
         if _is_random_type(type_tokens or []):
             return self._translate_expr(tokens)
@@ -5161,12 +5195,12 @@ class _Transpiler:
                             if factory is not None:
                                 arg_text = ", ".join(self._translate_expr(arg) for arg in args)
                                 if member == "priority_queue":
-                                    min_heap = _priority_queue_min_heap(tokens[index:template_end])
-                                    flag = "True" if min_heap else "False"
-                                    if arg_text:
-                                        pieces.append(f"{_rt_attr(factory)}({arg_text}, {flag})")
-                                    else:
-                                        pieces.append(f"{_rt_attr(factory)}(None, {flag})")
+                                    pieces.append(
+                                        self._priority_queue_call(
+                                            tokens[index:template_end],
+                                            args=[self._translate_expr(arg) for arg in args if arg],
+                                        )
+                                    )
                                 elif member == "bitset":
                                     size = next(
                                         (
@@ -5684,7 +5718,51 @@ def _is_stream_type(tokens: list[CppToken]) -> bool:
     }
 
 
+def _priority_queue_comparator_tokens(tokens: list[CppToken]) -> list[CppToken] | None:
+    for index, token in enumerate(tokens[:-1]):
+        if token.kind != "id" or token.text != "priority_queue" or tokens[index + 1].text != "<":
+            continue
+        depth = 0
+        cursor = index + 1
+        inner_start = cursor + 1
+        while cursor < len(tokens):
+            text = tokens[cursor].text
+            if text == "<":
+                depth += 1
+            elif text == ">":
+                depth -= 1
+            elif text == ">>":
+                depth -= 2
+            if depth <= 0:
+                break
+            cursor += 1
+        inner = tokens[inner_start:cursor]
+        parts = _split_top_level(inner, ",", angle_aware=True)
+        if len(parts) >= 3 and parts[2]:
+            return parts[2]
+        return None
+    return None
+
+
+def _priority_queue_builtin_comparator(tokens: list[CppToken]) -> str | None:
+    comparator = _priority_queue_comparator_tokens(tokens)
+    if not comparator:
+        return None
+    cursor = 0
+    if len(comparator) >= 2 and comparator[0].text == "std" and comparator[1].text == "::":
+        cursor = 2
+    if cursor < len(comparator) and comparator[cursor].kind == "id":
+        name = comparator[cursor].text
+        if name in {"greater", "greater_equal", "less", "less_equal"}:
+            return name
+    return None
+
+
 def _priority_queue_min_heap(tokens: list[CppToken]) -> bool:
+    if _priority_queue_builtin_comparator(tokens) in {"greater", "greater_equal"}:
+        return True
+    if _priority_queue_builtin_comparator(tokens) is not None:
+        return False
     return any(
         token.kind == "id" and token.text in {"greater", "greater_equal"} for token in tokens
     )

@@ -331,6 +331,60 @@ def test_queue_stack_priority_queue_deque_multiset_unordered_bitset() -> None:
     assert output == "122\n20\n52\n30\n9\n5\n3\n023\n23 133\n7\n21\n21000100100\n"
 
 
+def test_priority_queue_custom_comparator() -> None:
+    output = _run(
+        """
+        bool ascending(int a, int b) { return a > b; }
+        std::priority_queue<int, std::vector<int>, decltype(ascending)> pq(ascending)
+        pq.push(3)
+        pq.push(1)
+        pq.push(2)
+        std::cout << pq.top() << " "
+        while (!pq.empty()) {
+            std::cout << pq.top()
+            pq.pop()
+        }
+        std::cout << std::endl
+
+        auto comp = [](int a, int b) { return a > b; }
+        std::priority_queue<int, std::vector<int>, decltype(comp)> pq2(comp)
+        pq2.push(5)
+        pq2.push(2)
+        pq2.push(8)
+        pq2.push(1)
+        std::cout << pq2.top() << " "
+        while (!pq2.empty()) {
+            std::cout << pq2.top()
+            pq2.pop()
+        }
+        std::cout << std::endl
+
+        std::priority_queue<int, std::vector<int>, greater<int>> pq3
+        pq3.push(4)
+        pq3.push(9)
+        pq3.push(2)
+        std::cout << pq3.top() << std::endl
+
+        std::priority_queue<int> pq4 = {3, 1, 2}
+        std::cout << pq4.top() << " "
+        pq4.pop()
+        std::cout << pq4.top() << std::endl
+
+        using pii = std::pair<int, int>
+        auto pair_cmp = [](const pii& a, const pii& b) {
+            return a.second > b.second;
+        }
+        std::priority_queue<pii, std::vector<pii>, decltype(pair_cmp)> pq5(pair_cmp)
+        pq5.push(std::make_pair(1, 5))
+        pq5.push(std::make_pair(2, 2))
+        pq5.push(std::make_pair(3, 9))
+        std::cout << pq5.top().second << " " << pq5.top().first << std::endl
+        """
+    )
+
+    assert output == "1 123\n1 1258\n2\n3 2\n2 2\n"
+
+
 def test_pair_vector_sort_and_algorithms() -> None:
     output = _run(
         """

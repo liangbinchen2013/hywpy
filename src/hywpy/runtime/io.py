@@ -1365,20 +1365,43 @@ class _ReverseKey:
         return NotImplemented
 
 
+class _ComparatorKey:
+    """Heap wrapper using a C++ boolean comparator (``comp(a, b)`` = a before b)."""
+
+    __slots__ = ("value", "comparator")
+
+    def __init__(self, value: Any, comparator: Any) -> None:
+        self.value = value
+        self.comparator = comparator
+
+    def __lt__(self, other: _ComparatorKey) -> bool:
+        return bool(self.comparator(other.value, self.value))
+
+
 class _CppPriorityQueue:
     """``std::priority_queue`` wrapper; max-heap by default, min-heap when requested."""
 
-    def __init__(self, items: Any = None, min_heap: bool = False) -> None:
+    def __init__(
+        self,
+        items: Any = None,
+        min_heap: bool = False,
+        comparator: Any = None,
+    ) -> None:
         self._min_heap = bool(min_heap)
+        self._comparator = comparator
         self._heap: list[Any] = []
         if items is not None:
             for item in list(items):
                 self.push(item)
 
     def _wrap(self, value: Any) -> Any:
+        if self._comparator is not None:
+            return _ComparatorKey(value, self._comparator)
         return value if self._min_heap else _ReverseKey(value)
 
     def _unwrap(self, value: Any) -> Any:
+        if self._comparator is not None:
+            return value.value
         return value if self._min_heap else value.value
 
     def push(self, value: Any) -> None:
@@ -1798,8 +1821,12 @@ def _hywpy_stack(items: Any = ()) -> _CppStack:
     return _CppStack(items)
 
 
-def _hywpy_priority_queue(items: Any = None, min_heap: bool = False) -> _CppPriorityQueue:
-    return _CppPriorityQueue(items, min_heap)
+def _hywpy_priority_queue(
+    items: Any = None,
+    min_heap: bool = False,
+    comparator: Any = None,
+) -> _CppPriorityQueue:
+    return _CppPriorityQueue(items, min_heap, comparator)
 
 
 def _hywpy_deque(items: Any = ()) -> _CppDeque:
