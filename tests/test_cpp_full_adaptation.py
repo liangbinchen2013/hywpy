@@ -487,6 +487,67 @@ def test_typedef_using_enum_sort_comparator_and_unique_erase() -> None:
     assert output == "100 7 0 5 6 5\n3 123\n321\n123\n"
 
 
+def test_lambda_expressions_and_custom_sort_comparators() -> None:
+    output = _run(
+        """
+        bool descending(int a, int b) { return a > b; }
+
+        int main() {
+            std::vector<int> v = {3, 1, 4, 1, 5};
+            std::sort(v.begin(), v.end(), descending);
+            for (auto x : v) std::cout << x;
+            std::cout << std::endl;
+
+            std::sort(v.begin(), v.end(), [](int a, int b) { return a < b; });
+            for (auto x : v) std::cout << x;
+            std::cout << std::endl;
+
+            auto descending_lambda = [&](const int &a, const int &b) { return a > b; };
+            std::sort(v.begin(), v.end(), descending_lambda);
+            for (auto x : v) std::cout << x;
+            std::cout << std::endl;
+
+            auto ascending_generic = [](const auto &a, const auto &b) -> bool {
+                return a < b;
+            };
+            std::sort(v.begin(), v.end(), ascending_generic);
+            for (auto x : v) std::cout << x;
+            std::cout << std::endl;
+
+            int gap = 10;
+            std::vector<int> custom = {1, 4, 2, 3};
+            std::sort(custom.begin(), custom.end(), [gap](int a, int b) {
+                return (a - gap) * (a - gap) < (b - gap) * (b - gap);
+            });
+            for (auto x : custom) std::cout << x;
+            std::cout << std::endl;
+
+            std::vector<std::pair<int, int>> pairs = {{1, 3}, {2, 1}, {3, 2}};
+            std::sort(
+                pairs.begin(),
+                pairs.end(),
+                [](const std::pair<int, int> &a, const std::pair<int, int> &b) {
+                    return a.second < b.second;
+                }
+            );
+            for (auto &p : pairs) std::cout << p.second;
+            std::cout << std::endl;
+
+            auto constant = [](int) { return 7; };
+            auto factorial = [&](auto &&self, int n) -> int {
+                return n <= 1 ? 1 : n * self(self, n - 1);
+            };
+            int answer = [](int x) { return x * 2; }(21);
+            std::cout << constant(1) << " " << factorial(factorial, 5) << " ";
+            std::cout << answer << std::endl;
+            return 0;
+        }
+        """
+    )
+
+    assert output == ("54311\n11345\n54311\n11345\n4321\n123\n7 120 42\n")
+
+
 def test_unpinned_headerless_file_io_and_sleep_script_cli(
     tmp_path: Path,
     pytestconfig: pytest.Config,
@@ -554,6 +615,15 @@ def test_runtime_stream_and_container_classes_directly() -> None:
     assert bits.to_string() == "00000100" and bits.count() == 1
     array = _hywpy_array([2, 2], [[1, 2], [3, 4]])
     assert array[1][0] == 3
+    assert sorted([3, 1, 2], key=runtime_io._hywpy_cmp_to_key(None)) == [1, 2, 3]
+    assert sorted(
+        [3, 1, 2],
+        key=runtime_io._hywpy_cmp_to_key(lambda left, right: left > right),
+    ) == [3, 2, 1]
+    assert sorted(
+        [2, 1, 2],
+        key=runtime_io._hywpy_cmp_to_key(lambda left, right: left < right),
+    ) == [1, 2, 2]
     stream = _hywpy_stringstream()
     stream << 5 << " " << 6
     assert stream.read_int() == 5 and stream.read_int() == 6

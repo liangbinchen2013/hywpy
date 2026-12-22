@@ -2956,11 +2956,16 @@ class _Transpiler:
                 return [f"sorted({self._translate_expr(sort_args)})"]
             if len(parts) == 3:
                 receiver = _begin_end_receiver(parts[0], parts[1])
-                comparator = _sort_comparator(parts[2])
-                if receiver is not None and comparator is not None:
-                    if comparator:
+                if receiver is not None:
+                    comparator = _sort_comparator(parts[2])
+                    if comparator is True:
                         return [f"{receiver}.sort(reverse=True)"]
-                    return [f"{receiver}.sort()"]
+                    if comparator is False:
+                        return [f"{receiver}.sort()"]
+                    comparator_expr = self._translate_expr(parts[2])
+                    return [
+                        f"{receiver}.sort(key={_rt_call('_hywpy_cmp_to_key', comparator_expr)})"
+                    ]
             return [f"sorted({self._translate_expr(sort_args)})"]
         swap_args = _qualified_call(tokens, "swap")
         if swap_args is not None:
@@ -4257,6 +4262,159 @@ class _Transpiler:
             return None
         return " and ".join(checks) if len(checks) > 1 else checks[0]
 
+    def _translate_lambda_expression(
+        self,
+        tokens: list[CppToken],
+        index: int,
+    ) -> tuple[str, int] | None:
+        if index > 0:
+            previous = tokens[index - 1].text
+            if previous not in {
+                "=",
+                "(",
+                "[",
+                "{",
+                ",",
+                ";",
+                ":",
+                "?",
+                "return",
+                "case",
+                "throw",
+                "&&",
+                "||",
+                "!",
+                "+",
+                "-",
+                "*",
+                "/",
+                "%",
+                "&",
+                "|",
+                "^",
+                "~",
+                "==",
+                "!=",
+                "<",
+                ">",
+                "<=",
+                ">=",
+                "<<",
+                ">>",
+                "+=",
+                "-=",
+                "*=",
+                "/=",
+                "%=",
+                "&=",
+                "|=",
+                "^=",
+            }:
+                return None
+        close_capture = _find_matching(tokens, index, "[", "]")
+        if close_capture is None:
+            return None
+        cursor = close_capture + 1
+        if cursor >= len(tokens) or tokens[cursor].text not in {
+            "(",
+            "{",
+            "mutable",
+            "noexcept",
+            "->",
+        }:
+            return None
+        params: list[str] = []
+        if tokens[cursor].text == "(":
+            close_params = _find_matching(tokens, cursor, "(", ")")
+            if close_params is None:
+                return None
+            params = self._lambda_param_names(tokens[cursor + 1 : close_params])
+            cursor = close_params + 1
+        while cursor < len(tokens) and tokens[cursor].text != "{":
+            text = tokens[cursor].text
+            if text in {"mutable", "noexcept"}:
+                cursor += 1
+                if cursor < len(tokens) and tokens[cursor].text == "(":
+                    close_spec = _find_matching(tokens, cursor, "(", ")")
+                    if close_spec is None:
+                        return None
+                    cursor = close_spec + 1
+                continue
+            if text == "->":
+                cursor += 1
+                while cursor < len(tokens) and tokens[cursor].text != "{":
+                    cursor += 1
+                continue
+            return None
+        if cursor >= len(tokens) or tokens[cursor].text != "{":
+            return None
+        close_body = _find_matching(tokens, cursor, "{", "}")
+        if close_body is None:
+            return None
+        body_tokens = tokens[cursor + 1 : close_body]
+        body_expr = self._translate_lambda_body(body_tokens, params, tokens[index])
+        if body_expr is None:
+            return None
+        params_text = ", ".join(params)
+        lambda_text = (
+            f"(lambda {params_text}: {body_expr})" if params_text else f"(lambda: {body_expr})"
+        )
+        return lambda_text, close_body + 1
+
+    def _lambda_param_names(self, tokens: list[CppToken]) -> list[str]:
+        if not tokens or (len(tokens) == 1 and tokens[0].text == "void"):
+            return []
+        names: list[str] = []
+        for position, segment in enumerate(_split_top_level(tokens, ",", angle_aware=True)):
+            if not segment:
+                continue
+            split = _find_top_level_assignment(segment)
+            if split is not None and split[1] == "=":
+                segment = split[0]
+            if not segment:
+                continue
+            if _is_type_spec(segment):
+                names.append(self._fresh_name(f"_hywpy_arg{position}"))
+                continue
+            name = _declarator_name(segment)
+            if name is None:
+                names.append(self._fresh_name(f"_hywpy_arg{position}"))
+            else:
+                names.append(name)
+        return names
+
+    def _translate_lambda_body(
+        self,
+        body_tokens: list[CppToken],
+        params: list[str],
+        lambda_token: CppToken,
+    ) -> str | None:
+        while body_tokens and body_tokens[-1].text == ";":
+            body_tokens = body_tokens[:-1]
+        if not body_tokens:
+            return "None"
+        segments = [segment for segment in _split_top_level(body_tokens, ";") if segment]
+        if len(segments) == 1 and segments[0][0].text == "return":
+            expression_tokens = segments[0][1:]
+            if not expression_tokens:
+                return "None"
+            self._scope_aliases.append({name: name for name in params})
+            saved_pointers = {
+                name: self._pointer_targets.pop(name)
+                for name in params
+                if name in self._pointer_targets
+            }
+            try:
+                return self._translate_expr(expression_tokens)
+            finally:
+                self._scope_aliases.pop()
+                self._pointer_targets.update(saved_pointers)
+        raise self._error(
+            lambda_token,
+            "暂不支持多语句 Lambda 体",
+            hint="请先把 Lambda 写成单个 return 表达式，或改写为命名函数/标准 C++ 原生编译",
+        )
+
     def _translate_expr(self, tokens: list[CppToken]) -> str:
         if not tokens:
             return ""
@@ -4323,6 +4481,13 @@ class _Transpiler:
         while index < count:
             token = tokens[index]
             text = token.text
+            if text == "[":
+                lambda_result = self._translate_lambda_expression(tokens, index)
+                if lambda_result is not None:
+                    lambda_text, end = lambda_result
+                    pieces.append(lambda_text)
+                    index = end
+                    continue
             if text in {"++", "--"} and index + 1 < count:
                 lv = self._subscript_lvalue(tokens, index + 1)
                 if lv is not None:
@@ -4832,12 +4997,25 @@ def _begin_end_receiver(begin: list[CppToken], end: list[CppToken]) -> str | Non
 
 
 def _sort_comparator(tokens: list[CppToken]) -> bool | None:
-    names = {token.text for token in tokens if token.kind == "id"}
-    if "greater" in names or "greater_equal" in names:
-        return True
-    if "less" in names or "less_equal" in names:
-        return False
-    return None
+    if not tokens:
+        return None
+    index = 0
+    if len(tokens) >= 2 and tokens[0].text == "std" and tokens[1].text == "::":
+        index = 2
+    if index >= len(tokens) or tokens[index].kind != "id":
+        return None
+    name = tokens[index].text
+    if name not in {"greater", "greater_equal", "less", "less_equal"}:
+        return None
+    index += 1
+    if index < len(tokens) and tokens[index].text == "<":
+        end = _skip_template_args(tokens, index)
+        if end is None:
+            return None
+        index = end
+    if index + 2 != len(tokens) or tokens[index].text != "(" or tokens[index + 1].text != ")":
+        return None
+    return name in {"greater", "greater_equal"}
 
 
 def _cast_function(type_tokens: list[CppToken]) -> str:
