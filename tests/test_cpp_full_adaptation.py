@@ -548,6 +548,65 @@ def test_lambda_expressions_and_custom_sort_comparators() -> None:
     assert output == ("54311\n11345\n54311\n11345\n4321\n123\n7 120 42\n")
 
 
+def test_extended_stl_algorithms_and_comparators() -> None:
+    output = _run(
+        """
+        int main() {
+            std::vector<int> data = {5, 1, 4, 2, 3};
+            std::cout << *std::max_element(data.begin(), data.end()) << " ";
+            std::cout << *std::min_element(data.begin(), data.end()) << " ";
+            std::cout << (std::max_element(data.begin(), data.end()) - data.begin());
+            std::cout << std::endl;
+
+            auto desc = [](int x, int y) { return x > y; };
+            std::cout << *std::max_element(data.begin(), data.end(), desc) << " ";
+            std::cout << *std::min_element(data.begin(), data.end(), desc);
+            std::cout << std::endl;
+
+            std::rotate(data.begin(), data.begin() + 2, data.end());
+            for (auto x : data) std::cout << x;
+            std::cout << std::endl;
+
+            std::nth_element(data.begin(), data.begin() + 2, data.end());
+            std::cout << data[2] << std::endl;
+
+            std::partial_sort(data.begin(), data.begin() + 3, data.end());
+            for (int i = 0; i < 3; ++i) std::cout << data[i];
+            std::cout << std::endl;
+
+            std::vector<int> left = {1, 3, 5};
+            std::vector<int> right = {2, 4, 6};
+            std::vector<int> merged;
+            std::merge(
+                left.begin(), left.end(),
+                right.begin(), right.end(),
+                std::back_inserter(merged)
+            );
+            for (auto x : merged) std::cout << x;
+            std::cout << std::endl;
+
+            std::vector<int> reverse_merged;
+            std::merge(
+                left.begin(), left.end(),
+                right.begin(), right.end(),
+                std::back_insert_iterator<std::vector<int>>(reverse_merged),
+                [](int a, int b) { return a > b; }
+            );
+            for (auto x : reverse_merged) std::cout << x;
+            std::cout << std::endl;
+
+            std::vector<int> halves = {2, 4, 1, 3};
+            std::inplace_merge(halves.begin(), halves.begin() + 2, halves.end());
+            for (auto x : halves) std::cout << x;
+            std::cout << std::endl;
+            return 0;
+        }
+        """
+    )
+
+    assert output == "5 1 0\n1 5\n42351\n3\n123\n123456\n654321\n1234\n"
+
+
 def test_unpinned_headerless_file_io_and_sleep_script_cli(
     tmp_path: Path,
     pytestconfig: pytest.Config,

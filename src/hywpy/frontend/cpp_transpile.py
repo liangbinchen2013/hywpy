@@ -390,6 +390,13 @@ _ALGORITHM_CALLS = {
     "next_permutation": "_hywpy_next_permutation",
     "prev_permutation": "_hywpy_prev_permutation",
     "iota": "_hywpy_iota",
+    "max_element": "_hywpy_max_element",
+    "min_element": "_hywpy_min_element",
+    "nth_element": "_hywpy_nth_element",
+    "partial_sort": "_hywpy_partial_sort",
+    "inplace_merge": "_hywpy_inplace_merge",
+    "rotate": "_hywpy_rotate",
+    "merge": "_hywpy_merge",
 }
 _BUILTIN_CONSTANTS = {
     "INT_MAX": "2147483647",
@@ -3890,6 +3897,123 @@ class _Transpiler:
         key_list = "[" + ", ".join(keys) + "]"
         return _rt_call(helper, base, key_list, delta)
 
+    def _algorithm_receiver(
+        self,
+        left: list[CppToken],
+        right: list[CppToken],
+    ) -> tuple[str, list[CppToken]] | None:
+        def prefix(part: list[CppToken], expected: str) -> list[CppToken] | None:
+            if (
+                len(part) >= 4
+                and part[-4].text == "."
+                and part[-3].text == expected
+                and part[-2].text == "("
+                and part[-1].text == ")"
+            ):
+                return part[:-4]
+            return None
+
+        left_prefix = prefix(left, "begin")
+        right_prefix = prefix(right, "end")
+        if left_prefix is None or right_prefix is None:
+            return None
+        if [token.text for token in left_prefix] != [token.text for token in right_prefix]:
+            return None
+        return self._translate_expr(left_prefix), left_prefix
+
+    def _iterator_offset(self, tokens: list[CppToken]) -> str | None:
+        while (
+            len(tokens) >= 2
+            and tokens[0].text == "("
+            and _find_matching(tokens, 0, "(", ")") == len(tokens) - 1
+        ):
+            tokens = tokens[1:-1]
+        if not tokens:
+            return None
+        plus = _find_top_level_token(tokens, "+")
+        if plus is not None:
+            left = tokens[:plus]
+            right = tokens[plus + 1 :]
+            if (
+                len(left) >= 4
+                and left[-4].text == "."
+                and left[-3].text == "begin"
+                and left[-2].text == "("
+                and left[-1].text == ")"
+                and right
+            ):
+                return self._translate_expr(right)
+            if (
+                len(right) >= 4
+                and right[-4].text == "."
+                and right[-3].text == "begin"
+                and right[-2].text == "("
+                and right[-1].text == ")"
+                and left
+            ):
+                return self._translate_expr(left)
+        return self._translate_expr(tokens)
+
+    def _back_inserter_target(self, tokens: list[CppToken]) -> str | None:
+        if not tokens:
+            return None
+        index = 0
+        if len(tokens) >= 2 and tokens[0].text == "std" and tokens[1].text == "::":
+            index = 2
+        if index >= len(tokens) or tokens[index].kind != "id":
+            return None
+        name = tokens[index].text
+        index += 1
+        if name == "back_insert_iterator":
+            if index >= len(tokens) or tokens[index].text != "<":
+                return None
+            after_template = _skip_template_args(tokens, index)
+            if after_template is None:
+                return None
+            index = after_template
+        elif name != "back_inserter":
+            return None
+        if index >= len(tokens) or tokens[index].text != "(":
+            return None
+        close = _find_matching(tokens, index, "(", ")")
+        if close is None or close != len(tokens) - 1 or close == index + 1:
+            return None
+        return self._translate_expr(tokens[index + 1 : close])
+
+    def _translate_algorithm_deref(
+        self,
+        tokens: list[CppToken],
+        star_index: int,
+    ) -> tuple[str, int] | None:
+        start = star_index + 1
+        if (
+            start + 1 < len(tokens)
+            and tokens[start].text == "std"
+            and tokens[start + 1].text == "::"
+        ):
+            start += 2
+        if (
+            start + 1 >= len(tokens)
+            or tokens[start].text
+            not in {"max_element", "min_element", "lower_bound", "upper_bound", "find"}
+            or tokens[start + 1].text != "("
+        ):
+            return None
+        open_index = start + 1
+        close = _find_matching(tokens, open_index, "(", ")")
+        if close is None:
+            return None
+        algorithm = self._algorithm_call(tokens[start : close + 1])
+        if algorithm is None:
+            return None
+        args = _split_top_level(tokens[open_index + 1 : close], ",")
+        if len(args) < 2:
+            return None
+        receiver = self._algorithm_receiver(args[0], args[1])
+        if receiver is None:
+            return None
+        return _rt_call("_hywpy_iter_deref", receiver[0], algorithm), close + 1
+
     def _algorithm_call(self, tokens: list[CppToken]) -> str | None:
         if not tokens:
             return None
@@ -3908,7 +4032,16 @@ class _Transpiler:
         suffix = tokens[close + 1 :]
         if suffix:
             if not (
-                name in {"lower_bound", "upper_bound", "find", "count", "unique"}
+                name
+                in {
+                    "lower_bound",
+                    "upper_bound",
+                    "find",
+                    "count",
+                    "unique",
+                    "max_element",
+                    "min_element",
+                }
                 and len(suffix) >= 6
                 and suffix[0].text == "-"
                 and suffix[1].kind == "id"
@@ -3921,62 +4054,69 @@ class _Transpiler:
         args = _split_top_level(tokens[open_index + 1 : close], ",")
         helper = _ALGORITHM_CALLS[name]
 
-        def receiver(left: list[CppToken], right: list[CppToken], method: str) -> str | None:
-            def prefix(part: list[CppToken], expected: str) -> list[CppToken] | None:
-                if (
-                    len(part) >= 4
-                    and part[-4].text == "."
-                    and part[-3].text == expected
-                    and part[-2].text == "("
-                    and part[-1].text == ")"
-                ):
-                    return part[:-4]
-                return None
-
-            left_prefix = prefix(left, "begin")
-            right_prefix = prefix(right, "end")
-            if left_prefix is None or right_prefix is None:
-                return None
-            if [token.text for token in left_prefix] != [token.text for token in right_prefix]:
-                return None
-            return self._translate_expr(left_prefix)
-
         if name in {"lower_bound", "upper_bound", "count", "find"}:
             if len(args) < 3:
                 return None
-            container = receiver(args[0], args[1], "begin")
-            if container is None:
+            receiver = self._algorithm_receiver(args[0], args[1])
+            if receiver is None:
                 return None
             value = self._translate_expr(args[2])
-            return _rt_call(helper, container, value)
-        if name == "accumulate":
+            return _rt_call(helper, receiver[0], value)
+        if name in {"max_element", "min_element"}:
+            if len(args) < 2:
+                return None
+            receiver = self._algorithm_receiver(args[0], args[1])
+            if receiver is None:
+                return None
+            if len(args) >= 3:
+                comparator = self._translate_expr(args[2])
+                return _rt_call(helper, receiver[0], comparator)
+            return _rt_call(helper, receiver[0])
+        if name in {"accumulate", "fill", "iota"}:
             if len(args) < 3:
                 return None
-            container = receiver(args[0], args[1], "begin")
-            if container is None:
+            receiver = self._algorithm_receiver(args[0], args[1])
+            if receiver is None:
                 return None
-            return _rt_call(helper, container, self._translate_expr(args[2]))
-        if name == "fill":
-            if len(args) < 3:
-                return None
-            container = receiver(args[0], args[1], "begin")
-            if container is None:
-                return None
-            return _rt_call(helper, container, self._translate_expr(args[2]))
-        if name == "iota":
-            if len(args) < 3:
-                return None
-            container = receiver(args[0], args[1], "begin")
-            if container is None:
-                return None
-            return _rt_call(helper, container, self._translate_expr(args[2]))
+            return _rt_call(helper, receiver[0], self._translate_expr(args[2]))
         if name in {"reverse", "unique", "next_permutation", "prev_permutation"}:
             if len(args) < 2:
                 return None
-            container = receiver(args[0], args[1], "begin")
-            if container is None:
+            receiver = self._algorithm_receiver(args[0], args[1])
+            if receiver is None:
                 return None
-            return _rt_call(helper, container)
+            return _rt_call(helper, receiver[0])
+        if name in {"rotate", "nth_element", "partial_sort", "inplace_merge"}:
+            if len(args) < 3:
+                return None
+            receiver = self._algorithm_receiver(args[0], args[2])
+            if receiver is None:
+                return None
+            offset = self._iterator_offset(args[1])
+            if offset is None:
+                return None
+            if len(args) >= 4:
+                comparator = self._translate_expr(args[3])
+                return _rt_call(helper, receiver[0], offset, comparator)
+            return _rt_call(helper, receiver[0], offset)
+        if name == "merge":
+            if len(args) >= 5:
+                left = self._algorithm_receiver(args[0], args[1])
+                right = self._algorithm_receiver(args[2], args[3])
+                destination = self._back_inserter_target(args[4])
+                if left is None or right is None or destination is None:
+                    return None
+                if len(args) >= 6:
+                    comparator = self._translate_expr(args[5])
+                    return _rt_call("_hywpy_merge_into", left[0], right[0], destination, comparator)
+                return _rt_call("_hywpy_merge_into", left[0], right[0], destination)
+            if len(args) == 4:
+                left = self._algorithm_receiver(args[0], args[1])
+                right = self._algorithm_receiver(args[2], args[3])
+                if left is None or right is None:
+                    return None
+                return _rt_call(helper, left[0], right[0])
+            return None
         return None
 
     def _sleep_for_call(self, tokens: list[CppToken]) -> str | None:
@@ -4537,6 +4677,11 @@ class _Transpiler:
                     ">=",
                 }
                 if unary_context:
+                    algorithm_deref = self._translate_algorithm_deref(tokens, index)
+                    if algorithm_deref is not None:
+                        pieces.append(algorithm_deref[0])
+                        index = algorithm_deref[1]
+                        continue
                     pointer_name = tokens[index + 1].text
                     resolved_pointer = self._resolve_name(pointer_name)
                     pointer_expr = self._pointer_targets.get(pointer_name)
