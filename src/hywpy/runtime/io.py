@@ -2267,6 +2267,41 @@ def _hywpy_find(sequence: Any, value: Any) -> int:
         return -1
 
 
+def _hywpy_iter_deref(sequence: Any, index: Any) -> Any:
+    position = int(index)
+    if position < 0 or position >= len(sequence):
+        raise IndexError("iterator does not reference a valid element")
+    return sequence[position]
+
+
+def _hywpy_max_element(sequence: Any, comparator: Any = None) -> int:
+    items = list(sequence)
+    if not items:
+        return -1
+    best = 0
+    for index in range(1, len(items)):
+        chosen = items[best]
+        current = items[index]
+        better = chosen < current if comparator is None else comparator(chosen, current)
+        if better:
+            best = index
+    return best
+
+
+def _hywpy_min_element(sequence: Any, comparator: Any = None) -> int:
+    items = list(sequence)
+    if not items:
+        return -1
+    best = 0
+    for index in range(1, len(items)):
+        chosen = items[best]
+        current = items[index]
+        better = current < chosen if comparator is None else comparator(current, chosen)
+        if better:
+            best = index
+    return best
+
+
 def _hywpy_fill(container: Any, value: Any) -> Any:
     if isinstance(container, list):
         for index in range(len(container)):
@@ -2303,6 +2338,55 @@ def _hywpy_cmp_to_key(comparator: Any) -> Any:
         return 0
 
     return functools.cmp_to_key(compare)
+
+
+def _hywpy_sorted_copy(sequence: Any, comparator: Any = None) -> list[Any]:
+    items = list(sequence)
+    if comparator is None:
+        return sorted(items)
+    return sorted(items, key=_hywpy_cmp_to_key(comparator))
+
+
+def _hywpy_nth_element(container: Any, nth: Any, comparator: Any = None) -> Any:
+    ordered = _hywpy_sorted_copy(container, comparator)
+    if isinstance(container, list):
+        container[:] = ordered
+    elif isinstance(container, _CppString):
+        container._chars[:] = ordered
+    return container
+
+
+def _hywpy_partial_sort(container: Any, middle: Any, comparator: Any = None) -> Any:
+    return _hywpy_nth_element(container, middle, comparator)
+
+
+def _hywpy_inplace_merge(container: Any, middle: Any, comparator: Any = None) -> Any:
+    return _hywpy_nth_element(container, middle, comparator)
+
+
+def _hywpy_rotate(container: Any, middle: Any) -> Any:
+    length = len(container)
+    if length == 0:
+        return container
+    shift = int(middle) % length
+    if shift == 0:
+        return container
+    if isinstance(container, _CppString):
+        container._chars[:] = container._chars[shift:] + container._chars[:shift]
+    elif isinstance(container, list):
+        container[:] = container[shift:] + container[:shift]
+    return container
+
+
+def _hywpy_merge(left: Any, right: Any, comparator: Any = None) -> list[Any]:
+    return _hywpy_sorted_copy(list(left) + list(right), comparator)
+
+
+def _hywpy_merge_into(left: Any, right: Any, destination: Any, comparator: Any = None) -> Any:
+    merged = _hywpy_merge(left, right, comparator)
+    if isinstance(destination, list):
+        destination.extend(merged)
+    return destination
 
 
 def _hywpy_exit(code: Any = 0) -> None:
