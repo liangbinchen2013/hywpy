@@ -115,6 +115,7 @@ _TYPE_ATOMS = frozenset(
         "uint64_t",
         "string",
         "string_view",
+        "function",
         "FILE",
         "ifstream",
         "ofstream",
@@ -2978,7 +2979,17 @@ class _Transpiler:
                 self._emit("pass", marker.line, indent + 1)
             return True
         cursor = start
-        while cursor < count and tokens[cursor].text not in {"(", ";", "=", "{", "}", ",", ":"}:
+        angle_depth = 0
+        while cursor < count:
+            text = tokens[cursor].text
+            if text == "<":
+                angle_depth += 1
+            elif text == ">":
+                angle_depth = max(0, angle_depth - 1)
+            elif text == ">>":
+                angle_depth = max(0, angle_depth - 2)
+            if angle_depth == 0 and text in {"(", ";", "=", "{", "}", ",", ":"}:
+                break
             cursor += 1
         if cursor >= count or tokens[cursor].text != "(":
             return False

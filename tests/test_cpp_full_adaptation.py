@@ -732,6 +732,31 @@ def test_class_operator_overloads() -> None:
     assert output == "12 20 31 \n4 3 1 0 1\n1 2 5\n"
 
 
+def test_std_function_and_lambda_helpers() -> None:
+    output = _run(
+        """
+        int twice(int x) { return x * 2; }
+        int apply(std::function<int(int)> f, int x) { return f(x); }
+        std::function<int(int)> choose(bool flag) {
+            std::function<int(int)> inc = [](int x) { return x + 1; };
+            if (flag) { return inc; }
+            return twice;
+        }
+        std::function<int(int)> inc = [](int x) { return x + 1; };
+        std::function<int(int)> dbl = twice;
+        std::function<int(int)> op = inc;
+        op = dbl;
+        std::function<int(int, int)> add = [](int a, int b) { return a + b; };
+        int base = 3;
+        std::function<int(int)> addbase = [base](int x) { return x + base; };
+        std::cout << apply(inc, 4) << " " << op(5) << " " << add(2, 3) << " "
+        std::cout << choose(true)(10) << " " << choose(false)(10) << " " << addbase(7) << std::endl;
+        """
+    )
+
+    assert output == "5 10 5 11 20 10\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """
