@@ -654,6 +654,43 @@ def test_chrono_duration_arithmetic() -> None:
     assert output == "2000 500 1500 500\n1 1 1 0\n4 -500\n500 1\n"
 
 
+def test_static_class_members_and_methods() -> None:
+    output = _run(
+        """
+        class Counter {
+        public:
+            static int count;
+            static const int BASE = 10;
+            int id;
+            Counter(int v) : id(v) {
+                count++;
+            }
+            static int get() {
+                return count;
+            }
+            static int add(int a, int b) {
+                return a + b;
+            }
+            int next() {
+                return add(id, 1);
+            }
+        };
+        int Counter::count = 0;
+
+        Counter c1(1)
+        Counter c2(2)
+        std::cout << Counter::count << " " << Counter::get() << " "
+        std::cout << c1.next() << " " << Counter::add(2, 3) << std::endl
+        std::cout << Counter::BASE << " " << Counter::count + Counter::BASE << std::endl
+        Counter::count = 5
+        Counter c3(3)
+        std::cout << Counter::count << " " << Counter::get() << std::endl
+        """
+    )
+
+    assert output == "2 2 2 5\n10 12\n6 6\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

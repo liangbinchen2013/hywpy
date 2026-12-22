@@ -498,6 +498,7 @@ class _ClassField:
     type_tokens: list[CppToken]
     default_tokens: list[CppToken] | None
     line: int
+    is_static: bool = False
 
 
 _ACCESS_LABELS = frozenset({"public", "private", "protected"})
@@ -1701,6 +1702,11 @@ class _Transpiler:
     def _parse_class_field_decl(self, member_tokens: list[CppToken]) -> list[_ClassField]:
         if not member_tokens:
             return []
+        member_tokens = list(member_tokens)
+        is_static = False
+        if member_tokens and member_tokens[0].text == "static":
+            is_static = True
+            member_tokens = member_tokens[1:]
         parts = _split_top_level(member_tokens, ",", angle_aware=True)
         fields: list[_ClassField] = []
         base_type: list[CppToken] | None = None
@@ -1733,6 +1739,7 @@ class _Transpiler:
                         type_tokens=list(type_tokens),
                         default_tokens=list(default) if default else None,
                         line=member_tokens[0].line,
+                        is_static=is_static,
                     )
                 )
             else:
@@ -1744,6 +1751,7 @@ class _Transpiler:
                         type_tokens=list(base_type or []),
                         default_tokens=list(default) if default else None,
                         line=member_tokens[0].line,
+                        is_static=is_static,
                     )
                 )
         return fields
@@ -1872,9 +1880,14 @@ class _Transpiler:
             close_index,
             class_name,
         )
+        static_fields = [field for field in fields if field.is_static]
+        instance_fields = [field for field in fields if not field.is_static]
         members = {name: f"self.{name}" for name in member_names}
         for field in fields:
-            members[field.name] = f"self.{field.name}"
+            if field.is_static:
+                members[field.name] = f"{class_name}.{field.name}"
+            else:
+                members[field.name] = f"self.{field.name}"
         self._emit(f"class {class_name}:", name_token.line, indent)
         body_start = len(self._out)
         span_map = {start: (end, member_kind) for start, end, member_kind in spans}
@@ -1908,15 +1921,18 @@ class _Transpiler:
         self._pos = close_index + 1
         has_init = "__init__" in member_names
         inserted: list[_OutLine] = []
-        if fields:
+        for field in static_fields:
+            default_expr = self._translate_field_default(field)
+            inserted.append(_OutLine(f"{field.name} = {default_expr}", field.line, indent + 1))
+        if instance_fields:
             if not has_init:
-                params = ", ".join(f"{field.name}=None" for field in fields)
+                params = ", ".join(f"{field.name}=None" for field in instance_fields)
                 if params:
                     signature = f"def __init__(self, {params}):"
                 else:
                     signature = "def __init__(self):"
                 inserted.append(_OutLine(signature, name_token.line, indent + 1))
-                for field in fields:
+                for field in instance_fields:
                     default_expr = self._translate_field_default(field)
                     assignment = (
                         f"self.{field.name} = ({default_expr} if {field.name} is None "
@@ -1924,7 +1940,7 @@ class _Transpiler:
                     )
                     inserted.append(_OutLine(assignment, field.line, indent + 2))
             else:
-                for field in fields:
+                for field in instance_fields:
                     if field.name in member_names:
                         continue
                     default_expr = self._translate_field_default(field)
@@ -2030,12 +2046,15 @@ class _Transpiler:
                         in_function=True,
                     )
             return
+        is_static = False
         while (
             self._peek() is not None
             and self._peek().text in _METHOD_MODIFIERS
             and self._peek(1) is not None
             and self._peek(1).text != "("
         ):
+            if self._peek().text == "static":
+                is_static = True
             self._advance()
         tokens = self._tokens
         cursor = self._pos
@@ -2114,21 +2133,35 @@ class _Transpiler:
                 start_token, "方法缺少 '{' 或 ':'", hint="请写成 返回类型 名称(参数) { ... }"
             )
         params_text = self._translate_params(params)
-        full_params = "self" if not params_text else f"self, {params_text}"
+        if is_static:
+            self._emit("@staticmethod", name_token.line, indent)
+            full_params = params_text
+        else:
+            full_params = "self" if not params_text else f"self, {params_text}"
         emitted_name = "__init__" if is_constructor else method_name
         self._emit(f"def {emitted_name}({full_params}):", name_token.line, indent)
         local_names = set(_param_names(params))
-        local_names.add("self")
+        if not is_static:
+            local_names.add("self")
         self._pos = marker_index + 1
-        with self._method_scope(members, local_names):
+        scope_members = (
+            {
+                key: (f"{class_name}.{key}" if value.startswith("self.") else value)
+                for key, value in members.items()
+            }
+            if is_static
+            else members
+        )
+        with self._method_scope(scope_members, local_names):
             before_emit = len(self._out)
-            for field_name, arg_tokens in init_entries:
-                expression = self._translate_expr(arg_tokens) if arg_tokens else "None"
-                self._emit(
-                    f"self.{field_name} = {expression}",
-                    name_token.line,
-                    indent + 1,
-                )
+            if not is_static:
+                for field_name, arg_tokens in init_entries:
+                    expression = self._translate_expr(arg_tokens) if arg_tokens else "None"
+                    self._emit(
+                        f"self.{field_name} = {expression}",
+                        name_token.line,
+                        indent + 1,
+                    )
             if marker.text == "{":
                 produced = self._parse_braced_content(marker, indent + 1, in_function=True)
                 if not produced and len(self._out) == before_emit:
@@ -3243,6 +3276,20 @@ class _Transpiler:
             return None
         return [self._translate_expr(arg) for arg in args]
 
+    def _out_of_class_static_definition(self, lhs: list[CppToken]) -> tuple[str, str] | None:
+        for index, token in enumerate(lhs[:-1]):
+            if token.text != "::" or index < 2 or index + 1 >= len(lhs):
+                continue
+            class_name = lhs[index - 1].text
+            member = lhs[index + 1]
+            if (
+                class_name in self._known_classes
+                and member.kind == "id"
+                and _is_type_spec(lhs[: index - 1])
+            ):
+                return class_name, member.text
+        return None
+
     def _translate_simple_tokens(
         self,
         tokens: list[CppToken],
@@ -3414,6 +3461,11 @@ class _Transpiler:
         assignment = _find_top_level_assignment(tokens)
         if assignment is not None:
             lhs, operator, rhs = assignment
+            if operator == "=":
+                static_definition = self._out_of_class_static_definition(lhs)
+                if static_definition is not None:
+                    class_name, member_name = static_definition
+                    return [f"{class_name}.{member_name} = {self._translate_expr(rhs)}"]
             structured = _parse_structured_binding_lhs(lhs)
             if structured is not None:
                 names, type_tokens = structured
