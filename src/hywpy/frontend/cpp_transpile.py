@@ -2064,8 +2064,28 @@ class _Transpiler:
             self._advance()
         tokens = self._tokens
         cursor = self._pos
-        while cursor < len(tokens) and tokens[cursor].text != "(":
-            if tokens[cursor].text in {";", "{", "}"}:
+        while cursor < len(tokens):
+            current_text = tokens[cursor].text
+            if current_text == "operator":
+                if (
+                    cursor + 2 < len(tokens)
+                    and tokens[cursor + 1].text == "("
+                    and tokens[cursor + 2].text == ")"
+                ):
+                    cursor += 3
+                    continue
+                if (
+                    cursor + 2 < len(tokens)
+                    and tokens[cursor + 1].text == "["
+                    and tokens[cursor + 2].text == "]"
+                ):
+                    cursor += 3
+                    continue
+                cursor += 1
+                continue
+            if current_text == "(":
+                break
+            if current_text in {";", "{", "}"}:
                 raise self._error(
                     start_token, "无法识别的类成员声明", hint="支持字段声明、方法和构造函数"
                 )
@@ -2075,13 +2095,33 @@ class _Transpiler:
                 start_token, "无法识别的类成员声明", hint="支持字段声明、方法和构造函数"
             )
         before = tokens[self._pos : cursor]
-        if not before or before[-1].kind != "id":
-            raise self._error(
-                start_token, "无法识别的方法名", hint="请写成 返回类型 名称(参数) { ... }"
-            )
-        name_token = before[-1]
-        method_name = name_token.text
-        is_constructor = len(before) == 1 and method_name == class_name
+        operator_index = next(
+            (
+                position
+                for position, item in enumerate(before)
+                if item.kind == "id" and item.text == "operator"
+            ),
+            None,
+        )
+        if operator_index is not None:
+            operator_name = _operator_method_name(before[operator_index + 1 :])
+            if operator_name is None:
+                raise self._error(
+                    before[operator_index],
+                    "暂不支持的运算符重载",
+                    hint="请改用受支持的运算符或标准 C++ 写法",
+                )
+            name_token = before[operator_index]
+            method_name = operator_name
+            is_constructor = False
+        else:
+            if not before or before[-1].kind != "id":
+                raise self._error(
+                    start_token, "无法识别的方法名", hint="请写成 返回类型 名称(参数) { ... }"
+                )
+            name_token = before[-1]
+            method_name = name_token.text
+            is_constructor = len(before) == 1 and method_name == class_name
         open_token = tokens[cursor]
         close_index = _find_matching(tokens, cursor, "(", ")")
         if close_index is None:
@@ -5990,6 +6030,42 @@ def _strip_method_modifiers(tokens: list[CppToken]) -> list[CppToken]:
     return tokens[index:]
 
 
+_OPERATOR_METHOD_MAP = {
+    "+": "__add__",
+    "-": "__sub__",
+    "*": "__mul__",
+    "/": "__truediv__",
+    "%": "__mod__",
+    "==": "__eq__",
+    "!=": "__ne__",
+    "<": "__lt__",
+    "<=": "__le__",
+    ">": "__gt__",
+    ">=": "__ge__",
+    "[]": "__getitem__",
+    "()": "__call__",
+    "<<": "__lshift__",
+    ">>": "__rshift__",
+    "&": "__and__",
+    "|": "__or__",
+    "^": "__xor__",
+    "~": "__invert__",
+    "+=": "__iadd__",
+    "-=": "__isub__",
+    "*=": "__imul__",
+    "/=": "__itruediv__",
+    "%=": "__imod__",
+    "bool": "__bool__",
+    "int": "__int__",
+    "double": "__float__",
+}
+
+
+def _operator_method_name(tokens: list[CppToken]) -> str | None:
+    symbol = "".join(token.text for token in tokens)
+    return _OPERATOR_METHOD_MAP.get(symbol)
+
+
 def _class_header_is_method(header: list[CppToken], class_name: str) -> bool:
     if not header:
         return False
@@ -5998,6 +6074,8 @@ def _class_header_is_method(header: list[CppToken], class_name: str) -> bool:
     stripped = _strip_method_modifiers(header)
     if not stripped:
         return False
+    if any(token.kind == "id" and token.text == "operator" for token in stripped):
+        return _class_method_name(stripped, class_name) is not None
     for index, token in enumerate(stripped):
         if token.text == "(":
             close = _find_matching(stripped, index, "(", ")")
@@ -6025,6 +6103,26 @@ def _class_method_name(header: list[CppToken], class_name: str) -> str | None:
     if stripped[0].text == "~":
         return "__del__"
     for index, token in enumerate(stripped):
+        if token.kind == "id" and token.text == "operator":
+            symbol_tokens = stripped[index + 1 :]
+            if (
+                len(symbol_tokens) >= 2
+                and symbol_tokens[0].text == "("
+                and symbol_tokens[1].text == ")"
+            ):
+                return _OPERATOR_METHOD_MAP.get("()")
+            if (
+                len(symbol_tokens) >= 2
+                and symbol_tokens[0].text == "["
+                and symbol_tokens[1].text == "]"
+            ):
+                return _OPERATOR_METHOD_MAP.get("[]")
+            until_params = []
+            for item in symbol_tokens:
+                if item.text == "(":
+                    break
+                until_params.append(item)
+            return _operator_method_name(until_params)
         if token.text == "(":
             before = stripped[:index]
             if not before or before[-1].kind != "id":

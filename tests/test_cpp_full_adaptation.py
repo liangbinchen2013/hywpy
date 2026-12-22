@@ -691,6 +691,47 @@ def test_static_class_members_and_methods() -> None:
     assert output == "2 2 2 5\n10 12\n6 6\n"
 
 
+def test_class_operator_overloads() -> None:
+    output = _run(
+        """
+        class Point {
+        public:
+            int x;
+            int y;
+            Point(int a = 0, int b = 0) : x(a), y(b) {}
+            Point operator+(const Point& other) const {
+                return Point(x + other.x, y + other.y);
+            }
+            bool operator<(const Point& other) const {
+                return x * 10 + y < other.x * 10 + other.y;
+            }
+            bool operator==(const Point& other) const {
+                return x == other.x && y == other.y;
+            }
+            int operator[](int index) const {
+                return index == 0 ? x : y;
+            }
+            int operator()(int k) const {
+                return x * k + y;
+            }
+        };
+
+        std::vector<Point> points = {Point(3, 1), Point(2, 0), Point(1, 2)};
+        std::sort(points.begin(), points.end());
+        for (auto& p : points) { std::cout << p.x << p.y << " " }
+        std::cout << std::endl
+        Point a(1, 2);
+        Point b(3, 1);
+        Point c = a + b;
+        std::cout << c.x << " " << c.y << " "
+        std::cout << (a < b) << " " << (a == b) << " " << (a == Point(1, 2)) << std::endl
+        std::cout << a[0] << " " << a[1] << " " << a(3) << std::endl
+        """
+    )
+
+    assert output == "12 20 31 \n4 3 1 0 1\n1 2 5\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """
