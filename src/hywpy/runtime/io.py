@@ -2547,6 +2547,60 @@ def _hywpy_memcpy(dest: Any, source: Any, count: int) -> Any:
     return dest
 
 
+def _hywpy_strstr(text: Any, needle: Any) -> Any:
+    haystack = str(text)
+    sub = str(needle)
+    index = haystack.find(sub)
+    if index < 0:
+        return None
+    return _hywpy_string(haystack[index:])
+
+
+def _hywpy_strchr(text: Any, char: Any) -> Any:
+    haystack = str(text)
+    target = str(char) if isinstance(char, (str, _CppChar)) else chr(int(char))
+    if len(target) > 1:
+        target = target[0]
+    index = haystack.find(target)
+    if index < 0:
+        return None
+    return _hywpy_string(haystack[index:])
+
+
+def _hywpy_strrchr(text: Any, char: Any) -> Any:
+    haystack = str(text)
+    target = str(char) if isinstance(char, (str, _CppChar)) else chr(int(char))
+    if len(target) > 1:
+        target = target[0]
+    index = haystack.rfind(target)
+    if index < 0:
+        return None
+    return _hywpy_string(haystack[index:])
+
+
+_HYWPY_STRTOK_STATE: dict[str, Any] = {"text": "", "pos": 0}
+
+
+def _hywpy_strtok(text: Any, delim: Any) -> Any:
+    if text is not None:
+        _HYWPY_STRTOK_STATE["text"] = str(text)
+        _HYWPY_STRTOK_STATE["pos"] = 0
+    source = str(_HYWPY_STRTOK_STATE["text"])
+    pos = int(_HYWPY_STRTOK_STATE["pos"])
+    delimiters = set(str(delim))
+    while pos < len(source) and source[pos] in delimiters:
+        pos += 1
+    if pos >= len(source):
+        _HYWPY_STRTOK_STATE["pos"] = pos
+        return None
+    end = pos
+    while end < len(source) and source[end] not in delimiters:
+        end += 1
+    token = source[pos:end]
+    _HYWPY_STRTOK_STATE["pos"] = end
+    return _hywpy_string(token)
+
+
 def _hywpy_isdigit(value: Any) -> int:
     text = str(value)
     return 1 if text and text[0].isdigit() else 0

@@ -453,6 +453,30 @@ def test_string_cmath_cctype_and_cstring_helpers() -> None:
     )
 
 
+def test_cstring_strstr_chr_tok() -> None:
+    output = _run(
+        """
+        std::string s = "hello world"
+        std::cout << (strstr(s.c_str(), "world") != NULL) << " "
+        std::cout << strstr(s.c_str(), "world") << " "
+        std::cout << (strstr(s.c_str(), "zzz") == NULL) << std::endl
+        std::cout << strchr(s.c_str(), 'o') << " " << strrchr(s.c_str(), 'o') << " "
+        std::cout << (strchr(s.c_str(), 'z') == NULL) << std::endl
+
+        std::string buf = "a,bb,ccc"
+        auto tok = strtok(buf, ",")
+        while (tok != NULL) {
+            std::cout << tok << "|"
+            tok = strtok(NULL, ",")
+        }
+        std::cout << std::endl
+        std::cout << (strcmp(strchr(s.c_str(), 'w'), "world") == 0) << std::endl
+        """
+    )
+
+    assert output == "1 world 1\no world orld 1\na|bb|ccc|\n1\n"
+
+
 def test_arrays_pointers_references_new_delete() -> None:
     output = _run(
         """
