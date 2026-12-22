@@ -757,6 +757,32 @@ def test_std_function_and_lambda_helpers() -> None:
     assert output == "5 10 5 11 20 10\n"
 
 
+def test_container_iterator_loop() -> None:
+    output = _run(
+        """
+        std::vector<int> v = {10, 20, 30}
+        std::vector<int>::iterator it = v.begin()
+        int sum = 0
+        while (it != v.end()) {
+            sum += *it
+            ++it
+        }
+        std::cout << sum << " " << v.size() << std::endl
+        auto it2 = v.begin()
+        *it2 = 99
+        ++it2
+        std::cout << v[0] << " " << *it2 << std::endl
+        std::vector<std::pair<int, int>> pairs = {{1, 2}, {3, 4}}
+        for (auto pit = pairs.begin(); pit != pairs.end(); ++pit) {
+            std::cout << pit->first << ":" << pit->second << " "
+        }
+        std::cout << std::endl
+        """
+    )
+
+    assert output == "60 3\n99 20\n1:2 3:4 \n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

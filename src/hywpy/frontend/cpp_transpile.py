@@ -1069,6 +1069,7 @@ class _Transpiler:
         self._local_name_scopes: list[set[str]] = []
         self._stream_vars: dict[str, str] = {}
         self._pointer_targets: dict[str, str] = {}
+        self._iterator_targets: dict[str, str] = {}
         self._loop_depth = 0
         self._switch_depth = 0
         self._break_stack: list[str] = []
@@ -3347,6 +3348,21 @@ class _Transpiler:
                 return class_name, member.text
         return None
 
+    def _iterator_begin_source(self, rhs: list[CppToken]) -> str | None:
+        if len(rhs) < 5:
+            return None
+        if [token.text for token in rhs[-4:]] != [".", "begin", "(", ")"]:
+            return None
+        container_tokens = rhs[:-4]
+        if len(container_tokens) != 1 or container_tokens[0].kind != "id":
+            return None
+        raw = container_tokens[0].text
+        resolved = self._resolve_name(raw)
+        kind = self._var_containers.get(resolved) or self._var_containers.get(raw)
+        if kind in {"map", "unordered_map", "multimap"}:
+            return None
+        return resolved
+
     def _translate_simple_tokens(
         self,
         tokens: list[CppToken],
@@ -3537,6 +3553,20 @@ class _Transpiler:
             tie_targets = self._tie_assignment_targets(lhs)
             if tie_targets is not None and operator == "=":
                 return [f"{', '.join(tie_targets)} = {self._translate_expr(rhs)}"]
+            if operator == "=":
+                iterator_source = self._iterator_begin_source(rhs)
+                if iterator_source is not None:
+                    declaration = _parse_decl_lhs(lhs)
+                    if declaration is not None:
+                        name, type_tokens = declaration
+                        target = self._declare_variable(name, type_tokens, None)
+                    elif len(lhs) == 1 and lhs[0].kind == "id":
+                        target = self._resolve_name(lhs[0].text)
+                    else:
+                        target = None
+                    if target is not None:
+                        self._iterator_targets[target] = iterator_source
+                        return [f"{target} = 0"]
             custom_declaration = self._parse_custom_decl_lhs(lhs)
             if custom_declaration is not None:
                 name, _class_name = custom_declaration
@@ -5447,6 +5477,13 @@ class _Transpiler:
                         pieces.append(pointer_expr)
                         index += 2
                         continue
+                    iterator_container = self._iterator_targets.get(pointer_name)
+                    if iterator_container is None:
+                        iterator_container = self._iterator_targets.get(resolved_pointer)
+                    if iterator_container is not None:
+                        pieces.append(f"{iterator_container}[{resolved_pointer}]")
+                        index += 2
+                        continue
                     if index + 2 >= count or tokens[index + 2].text not in {".", "->", "[", "("}:
                         operand = self._translate_expr(tokens[index + 1 : index + 2])
                         pieces.append(_rt_call("_hywpy_deref", operand))
@@ -5869,6 +5906,17 @@ class _Transpiler:
                     index += 1
                     continue
                 resolved = self._resolve_name(text)
+                iterator_container = self._iterator_targets.get(text)
+                if iterator_container is None:
+                    iterator_container = self._iterator_targets.get(resolved)
+                if (
+                    iterator_container is not None
+                    and index + 1 < count
+                    and tokens[index + 1].text == "->"
+                ):
+                    pieces.append(f"{iterator_container}[{resolved}]")
+                    index += 1
+                    continue
                 pointer_expr = self._pointer_targets.get(text)
                 if pointer_expr is None:
                     pointer_expr = self._pointer_targets.get(resolved)
