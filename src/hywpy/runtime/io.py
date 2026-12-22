@@ -707,6 +707,10 @@ class _CppVector(list):
     def clear(self) -> None:
         list.clear(self)
 
+    def fill(self, value: Any = 0) -> None:
+        for index in range(len(self)):
+            self[index] = value
+
     def at(self, index: int) -> Any:
         return self[int(index)]
 

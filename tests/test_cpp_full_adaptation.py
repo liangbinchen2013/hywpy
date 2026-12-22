@@ -610,6 +610,24 @@ def test_ios_open_mode_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert (tmp_path / "flags.bin").read_bytes() == b"\x07\x00\x00\x00\x08\x00\x00\x00"
 
 
+def test_std_array_fixed_semantics() -> None:
+    output = _run(
+        """
+        std::array<int, 3> a
+        a.fill(7)
+        std::cout << a.size() << " " << a[0] << a[1] << a[2] << std::endl
+        std::array<int, 3> b = {1, 2, 3}
+        std::cout << b.size() << " " << b[0] << b[1] << b[2] << std::endl
+        std::array<int, 4> c = {5}
+        std::cout << c.size() << " " << c[0] << c[1] << c[2] << c[3] << std::endl
+        std::array<int, 2> d = {9, 8, 7}
+        std::cout << d.size() << " " << d[0] << d[1] << std::endl
+        """
+    )
+
+    assert output == "3 777\n3 123\n4 5000\n2 98\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

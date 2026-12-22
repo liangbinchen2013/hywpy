@@ -3641,6 +3641,10 @@ class _Transpiler:
             return _rt_call("_hywpy_tuple")
         factory = _CONTAINER_FACTORY.get(kind)
         if factory is not None:
+            if kind == "array":
+                size = self._array_type_size(type_tokens)
+                if size is not None:
+                    return _rt_call("_hywpy_array", f"[{size}]")
             if kind == "priority_queue":
                 return self._priority_queue_call(type_tokens)
             if kind == "bitset":
@@ -3655,6 +3659,38 @@ class _Transpiler:
         if category == "string":
             return _rt_call("_hywpy_string")
         return _default_value(type_tokens)
+
+    def _array_type_size(self, type_tokens: list[CppToken]) -> str | None:
+        for index, token in enumerate(type_tokens[:-1]):
+            if token.kind != "id" or token.text != "array" or type_tokens[index + 1].text != "<":
+                continue
+            depth = 0
+            cursor = index + 1
+            close: int | None = None
+            while cursor < len(type_tokens):
+                text = type_tokens[cursor].text
+                if text == "<":
+                    depth += 1
+                elif text == ">":
+                    depth -= 1
+                elif text == ">>":
+                    depth -= 2
+                if depth <= 0:
+                    close = cursor
+                    break
+                cursor += 1
+            end = close if close is not None else len(type_tokens)
+            parts = _split_top_level(type_tokens[index + 2 : end], ",", angle_aware=True)
+            if len(parts) >= 2 and parts[1]:
+                size_tokens = parts[1]
+                if len(size_tokens) == 1 and size_tokens[0].kind == "num":
+                    text = size_tokens[0].text.rstrip("uUlL")
+                    try:
+                        return str(max(0, int(float(text))))
+                    except ValueError:
+                        pass
+                return self._translate_expr(size_tokens)
+        return None
 
     def _translate_constructor(
         self,
@@ -3674,6 +3710,11 @@ class _Transpiler:
         }:
             factory = f"_hywpy_{kind}"
             return _rt_call(factory, *args) if args else _rt_call(factory)
+        if kind == "array":
+            size = self._array_type_size(type_tokens)
+            if size is not None:
+                initial = args[0] if args else "None"
+                return _rt_call("_hywpy_array", f"[{size}]", initial)
         if kind == "priority_queue":
             return self._priority_queue_call(type_tokens, args=args)
         if kind == "bitset":
@@ -3752,6 +3793,10 @@ class _Transpiler:
                 brace_kind = "vector_pair"
             rendered = self._translate_container_braces(tokens[1:-1], brace_kind)
             factory = _CONTAINER_FACTORY.get(kind)
+            if kind == "array":
+                size = self._array_type_size(type_tokens or [])
+                if size is not None:
+                    return _rt_call("_hywpy_array", f"[{size}]", rendered)
             if kind in {"pair", "tuple"}:
                 return rendered
             if factory is not None:
@@ -3773,6 +3818,10 @@ class _Transpiler:
             return rendered
         expression = self._translate_expr(tokens)
         factory = _CONTAINER_FACTORY.get(kind)
+        if kind == "array":
+            size = self._array_type_size(type_tokens or [])
+            if size is not None:
+                return _rt_call("_hywpy_array", f"[{size}]", expression)
         if kind in {"pair", "tuple"}:
             return expression
         if factory is not None:
@@ -3824,7 +3873,7 @@ class _Transpiler:
             return "{}"
         if kind in {"set", "unordered_set", "unordered_multiset"}:
             return "set()"
-        if kind in {"pair", "tuple", "bitset"}:
+        if kind in {"pair", "tuple", "bitset", "array"}:
             return None
         if kind in {"queue", "stack", "priority_queue"}:
             return None
@@ -6051,7 +6100,7 @@ def _container_kind(tokens: list[CppToken]) -> str:
             return ""
     for token in tokens:
         if token.kind == "id" and token.text in known:
-            return "vector" if token.text == "array" else token.text
+            return token.text
     return ""
 
 
