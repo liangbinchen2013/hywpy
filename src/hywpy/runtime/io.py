@@ -2034,6 +2034,75 @@ def _hywpy_getenv(name: Any, default: Any = None) -> Any:
     return os.environ.get(str(name), default)
 
 
+class _CppIosFlags:
+    """Combined ``std::ios`` open mode flags."""
+
+    __slots__ = ("in_", "out", "app", "ate", "trunc", "binary")
+
+    def __init__(
+        self,
+        in_: bool = False,
+        out: bool = False,
+        app: bool = False,
+        ate: bool = False,
+        trunc: bool = False,
+        binary: bool = False,
+    ) -> None:
+        self.in_ = bool(in_)
+        self.out = bool(out)
+        self.app = bool(app)
+        self.ate = bool(ate)
+        self.trunc = bool(trunc)
+        self.binary = bool(binary)
+
+    def __or__(self, other: Any) -> _CppIosFlags:
+        if not isinstance(other, _CppIosFlags):
+            return NotImplemented
+        return _CppIosFlags(
+            self.in_ or other.in_,
+            self.out or other.out,
+            self.app or other.app,
+            self.ate or other.ate,
+            self.trunc or other.trunc,
+            self.binary or other.binary,
+        )
+
+    __ror__ = __or__
+
+    def mode(self) -> str:
+        if self.app or self.ate:
+            mode = "a+" if self.in_ else "a"
+        elif self.trunc or (self.out and not self.in_):
+            mode = "w+" if self.in_ else "w"
+        elif self.in_ and self.out:
+            mode = "r+"
+        elif self.in_:
+            mode = "r"
+        else:
+            mode = "r"
+        if self.binary:
+            mode += "b"
+        return mode
+
+    def __str__(self) -> str:
+        return self.mode()
+
+    def __repr__(self) -> str:
+        return f"_CppIosFlags({self.mode()!r})"
+
+
+def _hywpy_ios_flag(name: Any) -> _CppIosFlags:
+    key = str(name)
+    return _CppIosFlags(
+        in_=key == "in",
+        out=key == "out",
+        app=key == "app",
+        ate=key == "ate",
+        trunc=key == "trunc",
+        binary=key == "binary",
+    )
+
+
 class _HywpyStream(_Cin):
     """C++ ``ifstream`` / ``ofstream`` / ``fstream`` / ``FILE*`` wrapper."""
 
@@ -2056,6 +2125,8 @@ class _HywpyStream(_Cin):
         return "r+"
 
     def open(self, path: Any, mode: Any = None) -> None:
+        if isinstance(mode, _CppIosFlags):
+            mode = mode.mode()
         text_mode = str(mode) if mode is not None else self._default_mode()
         self.close()
         self._path = str(path)

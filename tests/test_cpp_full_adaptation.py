@@ -572,6 +572,44 @@ def test_binary_fread_fwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert len((tmp_path / "binary.bin").read_bytes()) == 28
 
 
+def test_ios_open_mode_flags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    output = _run(
+        """
+        std::ofstream trunc("flags.txt", std::ios::out | std::ios::trunc)
+        trunc << "first" << std::endl
+        trunc.close()
+        std::ofstream app("flags.txt", std::ios::out | std::ios::app)
+        app << "second" << std::endl
+        app.close()
+        std::ifstream reader("flags.txt")
+        std::string line1 = ""
+        std::string line2 = ""
+        reader >> line1 >> line2
+        std::fstream combo("combo.txt", std::ios::in | std::ios::out | std::ios::trunc)
+        combo << "combined" << std::endl
+        combo.close()
+        std::ifstream combo_reader("combo.txt")
+        std::string combined = ""
+        combo_reader >> combined
+        std::vector<int> nums = {7, 8}
+        std::ofstream bout("flags.bin", std::ios::out | std::ios::binary | std::ios::trunc)
+        int written = fwrite(nums, sizeof(int), 2, bout)
+        bout.close()
+        std::ifstream bin("flags.bin", std::ios::in | std::ios::binary)
+        std::vector<int> back(2)
+        int got = fread(back, sizeof(int), 2, bin)
+        bin.close()
+        std::cout << line1 << " " << line2 << " " << combined << " "
+        std::cout << written << " " << got << " " << back[0] << " " << back[1] << std::endl
+        """
+    )
+
+    assert output == "first second combined 2 2 7 8\n"
+    assert (tmp_path / "flags.txt").read_text(encoding="utf-8").splitlines() == ["first", "second"]
+    assert (tmp_path / "flags.bin").read_bytes() == b"\x07\x00\x00\x00\x08\x00\x00\x00"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

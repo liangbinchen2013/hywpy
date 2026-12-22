@@ -458,6 +458,14 @@ def _rt_call(name: str, *args: str) -> str:
     return f"{_rt_attr(name)}({joined})"
 
 
+def _ios_flag_expression(flag: str) -> str | None:
+    if flag in {"beg", "cur", "end"}:
+        return {"beg": "0", "cur": "1", "end": "2"}[flag]
+    if flag in {"in", "out", "app", "ate", "trunc", "binary"}:
+        return _rt_call("_hywpy_ios_flag", repr(flag))
+    return None
+
+
 def _builtin_attr(name: str) -> str:
     return f"__import__('builtins').{name}"
 
@@ -5089,21 +5097,12 @@ class _Transpiler:
                 and tokens[flag_start + 2].kind == "id"
             ):
                 flag = tokens[flag_start + 2].text
-                mapping = {
-                    "in": "r",
-                    "out": "w",
-                    "app": "a",
-                    "ate": "a",
-                    "trunc": "w",
-                    "binary": "",
-                }
-                if flag in mapping:
+                flag_expression = _ios_flag_expression(flag)
+                if flag_expression is not None:
                     if len(tokens) == flag_start + 3:
-                        return repr(mapping[flag])
-                    return self._translate_expr(
-                        [CppToken("str", repr(mapping[flag]), tokens[0].line, tokens[0].column)]
-                        + tokens[flag_start + 3 :]
-                    )
+                        return flag_expression
+                    rest = self._translate_expr(tokens[flag_start + 3 :])
+                    return f"{flag_expression} {rest}" if rest else flag_expression
         extraction = self._translate_stream_extraction_expression(tokens)
         if extraction is not None:
             return extraction
@@ -5299,17 +5298,9 @@ class _Transpiler:
                 and tokens[index + 1].text == "::"
                 and tokens[index + 2].kind == "id"
             ):
-                flag = tokens[index + 2].text
-                mapping = {
-                    "in": "r",
-                    "out": "w",
-                    "app": "a",
-                    "ate": "a",
-                    "trunc": "w",
-                    "binary": "",
-                }
-                if flag in mapping:
-                    pieces.append(repr(mapping[flag]))
+                flag_expression = _ios_flag_expression(tokens[index + 2].text)
+                if flag_expression is not None:
+                    pieces.append(flag_expression)
                     index += 3
                     continue
             if token.kind == "id" and not (
@@ -5482,16 +5473,12 @@ class _Transpiler:
                     and tokens[index + 4].kind == "id"
                 ):
                     flag = tokens[index + 4].text
-                    mapping = {
-                        "in": "r",
-                        "out": "w",
-                        "app": "a",
-                        "ate": "a",
-                        "trunc": "w",
-                        "binary": "",
-                    }
-                    if flag in mapping:
-                        pieces.append(repr(mapping[flag]))
+                    if flag in {"beg", "cur", "end"}:
+                        pieces.append({"beg": "0", "cur": "1", "end": "2"}[flag])
+                        index += 5
+                        continue
+                    if flag in {"in", "out", "app", "ate", "trunc", "binary"}:
+                        pieces.append(_rt_call("_hywpy_ios_flag", repr(flag)))
                         index += 5
                         continue
                 if member == "getline" and index + 3 < count and tokens[index + 3].text == "(":
