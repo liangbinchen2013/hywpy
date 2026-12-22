@@ -899,9 +899,12 @@ class _Transpiler:
         self._switch_depth = 0
         self._break_stack: list[str] = []
         self._macros: dict[str, str] = {}
+        self._function_macros: dict[str, tuple[list[str], list[CppToken]]] = {}
         self._expanding_macros: set[str] = set()
         self._collect_simple_macros(module.source)
-        self._tokens = self._expand_type_aliases(tokens)
+        self._collect_function_macros(module.source)
+        self._tokens = self._expand_function_macro_tokens(tokens)
+        self._tokens = self._expand_type_aliases(self._tokens)
         self._known_classes: set[str] = set()
         self._enum_names: set[str] = set()
         active_tokens = self._tokens
@@ -1023,6 +1026,90 @@ class _Transpiler:
             if not value:
                 continue
             self._macros[name] = value
+
+    def _collect_function_macros(self, source: str) -> None:
+        reserved = (
+            _TYPE_ATOMS
+            | _CONTAINERS
+            | _QUALIFIERS
+            | {"int", "long", "short", "unsigned", "signed", "true", "false", "nullptr"}
+        )
+        lines = source.splitlines()
+        index = 0
+        while index < len(lines):
+            line = lines[index]
+            while line.endswith("\\") and index + 1 < len(lines):
+                index += 1
+                line = line[:-1] + lines[index]
+            index += 1
+            match = re.match(
+                r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)\(([^)]*)\)[ \t]*(.*?)[ \t]*$",
+                line,
+            )
+            if match is None:
+                continue
+            name, params_text, body_text = match.groups()
+            if name in reserved or not body_text or "#" in body_text:
+                continue
+            if "//" in body_text:
+                body_text = body_text.split("//", 1)[0].rstrip()
+            if not body_text:
+                continue
+            params = [part.strip() for part in params_text.split(",") if part.strip()]
+            if any(not _is_identifier(param) for param in params):
+                continue
+            if len(set(params)) != len(params):
+                continue
+            self._function_macros[name] = (params, tokenize_cpp(body_text))
+
+    def _expand_function_macro_tokens(
+        self,
+        tokens: list[CppToken],
+        active: frozenset[str] = frozenset(),
+    ) -> list[CppToken]:
+        result: list[CppToken] = []
+        index = 0
+        while index < len(tokens):
+            token = tokens[index]
+            macro = self._function_macros.get(token.text) if token.kind == "id" else None
+            if (
+                macro is not None
+                and token.text not in active
+                and index + 1 < len(tokens)
+                and tokens[index + 1].text == "("
+            ):
+                close = _find_matching(tokens, index + 1, "(", ")")
+                if close is not None:
+                    params, body = macro
+                    args = _split_macro_arguments(tokens[index + 2 : close])
+                    if len(args) == len(params):
+                        mapping = dict(zip(params, args, strict=True))
+                        substituted: list[CppToken] = []
+                        for body_token in body:
+                            replacement = (
+                                mapping.get(body_token.text) if body_token.kind == "id" else None
+                            )
+                            source_tokens = replacement if replacement is not None else [body_token]
+                            for source_token in source_tokens:
+                                substituted.append(
+                                    CppToken(
+                                        source_token.kind,
+                                        source_token.text,
+                                        token.line,
+                                        token.column,
+                                    )
+                                )
+                        result.extend(
+                            self._expand_function_macro_tokens(
+                                substituted,
+                                active | {token.text},
+                            )
+                        )
+                        index = close + 1
+                        continue
+            result.append(token)
+            index += 1
+        return result
 
     def _expand_macro(self, name: str) -> str:
         raw = self._macros.get(name, "")
@@ -5813,6 +5900,27 @@ def _find_matching(
             if depth == 0:
                 return index
     return None
+
+
+def _split_macro_arguments(tokens: list[CppToken]) -> list[list[CppToken]]:
+    if not tokens:
+        return []
+    parts: list[list[CppToken]] = []
+    current: list[CppToken] = []
+    depth = 0
+    for token in tokens:
+        text = token.text
+        if text in {"(", "[", "{"}:
+            depth += 1
+        elif text in {")", "]", "}"}:
+            depth = max(0, depth - 1)
+        if depth == 0 and text == ",":
+            parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    parts.append(current)
+    return parts
 
 
 def _split_top_level(

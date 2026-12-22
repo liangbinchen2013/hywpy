@@ -512,6 +512,31 @@ def test_switch_do_while_and_macros() -> None:
     assert output == "1000000007 5 7\nzero one other \n3 3\n2147483647 -1\n"
 
 
+def test_function_like_macros() -> None:
+    output = _run(
+        """
+        #define rep(i, a, b) for (int i = (a); i < (b); ++i)
+        #define all(x) x.begin(), x.end()
+        #define sq(x) ((x) * (x))
+        #define MAX2(a, b) ((a) > (b) ? (a) : (b))
+        #define add(a, b) ((a) + (b))
+        #define TWICE(x) add(x, x)
+
+        std::vector<int> v = {3, 1, 2}
+        std::sort(all(v))
+        rep(i, 0, (int)v.size()) {
+            std::cout << v[i] << " "
+        }
+        std::cout << std::endl
+        std::cout << sq(MAX2(1, 3)) << " "
+        std::cout << add(std::max(1, 2), 3) << " "
+        std::cout << TWICE(sq(2)) << std::endl
+        """
+    )
+
+    assert output == "1 2 3 \n9 5 8\n"
+
+
 def test_typedef_using_enum_sort_comparator_and_unique_erase() -> None:
     output = _run(
         """
