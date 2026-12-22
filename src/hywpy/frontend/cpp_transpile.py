@@ -1070,6 +1070,7 @@ class _Transpiler:
         self._stream_vars: dict[str, str] = {}
         self._pointer_targets: dict[str, str] = {}
         self._iterator_targets: dict[str, str] = {}
+        self._pending_lambda_preludes: list[tuple[int, str, int]] = []
         self._loop_depth = 0
         self._switch_depth = 0
         self._break_stack: list[str] = []
@@ -1444,6 +1445,17 @@ class _Transpiler:
         *,
         declared: tuple[str, ...] = (),
     ) -> None:
+        if self._pending_lambda_preludes:
+            pending = self._pending_lambda_preludes
+            self._pending_lambda_preludes = []
+            for relative_level, prelude_text, prelude_line in pending:
+                self._out.append(
+                    _OutLine(
+                        text=prelude_text,
+                        orig_line=prelude_line,
+                        level=level + relative_level,
+                    )
+                )
         self._out.append(_OutLine(text=text, orig_line=orig_line, level=level, declared=declared))
 
     def _flush_raw_before(self, line: int) -> None:
@@ -5197,6 +5209,64 @@ class _Transpiler:
             return "4"
         return _rt_call("_hywpy_sizeof", self._translate_expr(tokens))
 
+    def _hoist_multistatement_lambda(
+        self,
+        param_tokens: list[CppToken],
+        params: list[str],
+        body_tokens: list[CppToken],
+        lambda_token: CppToken,
+    ) -> str:
+        name = self._fresh_name("_hywpy_lambda")
+        segments = _split_top_level(param_tokens, ",", angle_aware=True) if param_tokens else []
+        param_decls: list[str] = []
+        for position, param_name in enumerate(params):
+            default_expr: str | None = None
+            if position < len(segments):
+                assignment = _find_top_level_assignment(segments[position])
+                if assignment is not None and assignment[1] == "=":
+                    default_expr = self._translate_expr(assignment[2])
+            if default_expr is not None:
+                param_decls.append(f"{param_name}={default_expr}")
+            else:
+                param_decls.append(param_name)
+        body_parts: list[str] = []
+        previous_line: int | None = None
+        for token in body_tokens:
+            if previous_line is not None and token.line != previous_line:
+                body_parts.append("\n")
+            elif body_parts:
+                body_parts.append(" ")
+            body_parts.append(token.text)
+            previous_line = token.line
+        body_source = "".join(body_parts)
+        synthetic_source = f"void {name}({', '.join(param_decls)}) {{\n{body_source}\n}}"
+        synthetic_tokens = tokenize_cpp(synthetic_source)
+        sub = _Transpiler(self._module, synthetic_tokens, [])
+        sub._known_classes = set(self._known_classes)
+        sub._enum_names = set(self._enum_names)
+        sub._var_types = dict(self._var_types)
+        sub._var_containers = dict(self._var_containers)
+        sub._stream_vars = dict(self._stream_vars)
+        sub._pointer_targets = {
+            key: value for key, value in self._pointer_targets.items() if key not in params
+        }
+        sub._iterator_targets = {
+            key: value for key, value in self._iterator_targets.items() if key not in params
+        }
+        sub._field_scopes = list(self._field_scopes)
+        sub._local_name_scopes = list(self._local_name_scopes)
+        sub._scope_aliases = [dict(self._scope_aliases[-1])]
+        for param_name in params:
+            sub._scope_aliases[-1].pop(param_name, None)
+        generated = sub.run().source
+        for line in generated.splitlines():
+            if not line.strip():
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            relative_level = indent // 4
+            self._pending_lambda_preludes.append((relative_level, line[indent:], lambda_token.line))
+        return name
+
     def _translate_lambda_expression(
         self,
         tokens: list[CppToken],
@@ -5259,11 +5329,13 @@ class _Transpiler:
         }:
             return None
         params: list[str] = []
+        param_tokens: list[CppToken] = []
         if tokens[cursor].text == "(":
             close_params = _find_matching(tokens, cursor, "(", ")")
             if close_params is None:
                 return None
-            params = self._lambda_param_names(tokens[cursor + 1 : close_params])
+            param_tokens = tokens[cursor + 1 : close_params]
+            params = self._lambda_param_names(param_tokens)
             cursor = close_params + 1
         while cursor < len(tokens) and tokens[cursor].text != "{":
             text = tokens[cursor].text
@@ -5287,14 +5359,29 @@ class _Transpiler:
         if close_body is None:
             return None
         body_tokens = tokens[cursor + 1 : close_body]
-        body_expr = self._translate_lambda_body(body_tokens, params, tokens[index])
-        if body_expr is None:
-            return None
-        params_text = ", ".join(params)
-        lambda_text = (
-            f"(lambda {params_text}: {body_expr})" if params_text else f"(lambda: {body_expr})"
-        )
-        return lambda_text, close_body + 1
+        trimmed = list(body_tokens)
+        while trimmed and trimmed[-1].text == ";":
+            trimmed = trimmed[:-1]
+        segments = [segment for segment in _split_top_level(trimmed, ";") if segment]
+        simple_body = not trimmed or (len(segments) == 1 and segments[0][0].text == "return")
+        if simple_body:
+            prelude_count = len(self._pending_lambda_preludes)
+            body_expr = self._translate_lambda_body(body_tokens, params, tokens[index])
+            if body_expr is not None and len(self._pending_lambda_preludes) == prelude_count:
+                params_text = ", ".join(params)
+                lambda_text = (
+                    f"(lambda {params_text}: {body_expr})"
+                    if params_text
+                    else f"(lambda: {body_expr})"
+                )
+                return lambda_text, close_body + 1
+            del self._pending_lambda_preludes[prelude_count:]
+            return (
+                self._hoist_multistatement_lambda(param_tokens, params, body_tokens, tokens[index]),
+                close_body + 1,
+            )
+        name = self._hoist_multistatement_lambda(param_tokens, params, body_tokens, tokens[index])
+        return name, close_body + 1
 
     def _lambda_param_names(self, tokens: list[CppToken]) -> list[str]:
         if not tokens or (len(tokens) == 1 and tokens[0].text == "void"):

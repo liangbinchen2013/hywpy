@@ -783,6 +783,55 @@ def test_container_iterator_loop() -> None:
     assert output == "60 3\n99 20\n1:2 3:4 \n"
 
 
+def test_multistatement_lambdas() -> None:
+    output = _run(
+        """
+        std::function<int(int)> sum_to = [](int n) {
+            int total = 0
+            for (int i = 1; i <= n; ++i) {
+                total += i
+            }
+            return total
+        }
+        std::cout << sum_to(5) << std::endl
+
+        int factor = 3
+        auto transform = [&](int x) {
+            int y = x * factor
+            if (y % 2 == 0) {
+                return y + 1
+            }
+            return y - 2
+        }
+        std::cout << transform(6) << " " << transform(3) << std::endl
+
+        std::vector<int> v = {5, 1, 4, 2, 3}
+        std::sort(v.begin(), v.end(), [](int a, int b) {
+            int pa = a % 2
+            int pb = b % 2
+            if (pa != pb) {
+                return pa > pb
+            }
+            return a < b
+        })
+        for (auto x : v) { std::cout << x }
+        std::cout << std::endl
+
+        int base = 10
+        auto make_adder = [&](int add) {
+            return [&](int x) {
+                int result = base + add + x
+                return result
+            }
+        }
+        auto adder = make_adder(5)
+        std::cout << adder(15) << std::endl
+        """
+    )
+
+    assert output == "15\n19 7\n13524\n30\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """
