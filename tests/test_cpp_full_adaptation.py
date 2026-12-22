@@ -799,6 +799,62 @@ def test_extended_stl_algorithms_and_comparators() -> None:
     assert output == "5 1 0\n1 5\n42351\n3\n123\n123456\n654321\n1234\n"
 
 
+def test_conditional_compilation_if_directives() -> None:
+    output = _run(
+        """
+        #define FLAG 1
+        #define LEVEL 3
+        #ifdef FLAG
+        int a = 1
+        #else
+        int a = 2
+        #endif
+        #if LEVEL >= 2 && defined(FLAG)
+        int b = 10
+        #elif LEVEL == 1
+        int b = 20
+        #else
+        int b = 30
+        #endif
+        #if 0
+        std::string bad = "inactive"
+        #if 1
+        this line should be skipped
+        #endif
+        #endif
+        #ifndef MISSING
+        int c = 3
+        #else
+        int c = 4
+        #endif
+        #if defined LEVEL && !defined(MISSING)
+        int e = 7
+        #else
+        int e = 8
+        #endif
+        #undef FLAG
+        #ifdef FLAG
+        int d = 5
+        #else
+        int d = 6
+        #endif
+        #if 1
+        #if 1
+        int f = 9
+        #else
+        int f = 10
+        #endif
+        #else
+        int f = 11
+        #endif
+        std::cout << a << " " << b << " " << c << " " << d << " "
+        std::cout << e << " " << f << std::endl
+        """
+    )
+
+    assert output == "1 10 3 6 7 9\n"
+
+
 def test_try_catch_throw_exceptions() -> None:
     output = _run(
         """

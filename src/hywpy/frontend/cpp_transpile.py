@@ -641,6 +641,144 @@ def _is_floor_division(code: str, index: int) -> bool:
     return True
 
 
+def _preprocess_conditional_compilation(source: str) -> str:
+    """Evaluate simple #if/#ifdef/#ifndef/#elif/#else/#endif blocks.
+
+    Inactive lines are replaced with blank lines so line numbers in the
+    transpiled output still match the original source.
+    """
+    lines = source.splitlines(keepends=True)
+    if not any(re.match(r"^\s*#\s*(?:if|ifdef|ifndef|elif|else|endif)\b", line) for line in lines):
+        return source
+
+    def line_ending(line: str) -> str:
+        if line.endswith("\r\n"):
+            return "\r\n"
+        if line.endswith("\n"):
+            return "\n"
+        return ""
+
+    def active() -> bool:
+        return not stack or stack[-1]["active"]
+
+    def evaluate(expression: str) -> bool:
+        text = expression.split("//", 1)[0].strip()
+        text = re.sub(
+            r"\bdefined\s*\(\s*([A-Za-z_]\w*)\s*\)",
+            lambda match: "1" if match.group(1) in macros else "0",
+            text,
+        )
+        text = re.sub(
+            r"\bdefined\s+([A-Za-z_]\w*)",
+            lambda match: "1" if match.group(1) in macros else "0",
+            text,
+        )
+        for _ in range(20):
+            changed = False
+
+            def replace_name(match: re.Match[str]) -> str:
+                nonlocal changed
+                name = match.group(0)
+                if name in {"and", "or", "not", "True", "False"}:
+                    return name
+                if name in macros:
+                    changed = True
+                    return f"({macros[name]})"
+                return "0"
+
+            text = re.sub(r"\b[A-Za-z_]\w*\b", replace_name, text)
+            if not changed:
+                break
+        text = re.sub(r"\b(\d+)(?:[uUlL]+)\b", r"\1", text)
+        text = text.replace("&&", " and ").replace("||", " or ")
+        text = re.sub(r"!(?!=)", " not ", text)
+        text = text.replace("true", "True").replace("false", "False")
+        try:
+            return bool(eval(text, {"__builtins__": {}}, {}))
+        except Exception:
+            return False
+
+    stack: list[dict[str, bool]] = []
+    macros: dict[str, str] = {}
+    output: list[str] = []
+    index = 0
+    while index < len(lines):
+        raw_line = lines[index]
+        content = raw_line.rstrip("\r\n")
+        consumed = [raw_line]
+        logical = content
+        while logical.rstrip().endswith("\\") and index + len(consumed) < len(lines):
+            logical = logical.rstrip()[:-1]
+            next_line = lines[index + len(consumed)]
+            consumed.append(next_line)
+            logical += next_line.rstrip("\r\n")
+        index += len(consumed)
+        blank_lines = [line_ending(line) for line in consumed]
+
+        match = re.match(r"^\s*#\s*([A-Za-z_]\w*)\b(.*)$", logical)
+        directive = match.group(1) if match else ""
+        argument = match.group(2).strip() if match else ""
+        if directive in {"if", "ifdef", "ifndef"}:
+            parent_active = active()
+            if directive == "if":
+                condition = evaluate(argument) if parent_active else False
+            else:
+                name = argument.split()[0] if argument.split() else ""
+                condition = (name in macros) if directive == "ifdef" else (name not in macros)
+                condition = condition and parent_active
+            stack.append(
+                {
+                    "parent": parent_active,
+                    "active": parent_active and condition,
+                    "taken": parent_active and condition,
+                    "else_seen": False,
+                }
+            )
+            output.extend(blank_lines)
+            continue
+        if directive == "elif":
+            if stack:
+                frame = stack[-1]
+                condition = evaluate(argument) if frame["parent"] and not frame["taken"] else False
+                frame["active"] = frame["parent"] and not frame["taken"] and condition
+                if frame["active"]:
+                    frame["taken"] = True
+            output.extend(blank_lines)
+            continue
+        if directive == "else":
+            if stack:
+                frame = stack[-1]
+                frame["active"] = frame["parent"] and not frame["taken"]
+                frame["taken"] = True
+                frame["else_seen"] = True
+            output.extend(blank_lines)
+            continue
+        if directive == "endif":
+            if stack:
+                stack.pop()
+            output.extend(blank_lines)
+            continue
+        if not active():
+            output.extend(blank_lines)
+            continue
+        if directive == "define":
+            define_match = re.match(r"^([A-Za-z_]\w*)(\([^)]*\))?\s*(.*)$", argument)
+            if define_match:
+                name = define_match.group(1)
+                value = define_match.group(3).strip()
+                if define_match.group(2):
+                    macros[name] = "1"
+                elif value:
+                    macros[name] = value
+                else:
+                    macros[name] = "1"
+        elif directive == "undef":
+            name = argument.split()[0] if argument.split() else ""
+            macros.pop(name, None)
+        output.extend(consumed if not consumed else [line for line in consumed])
+    return "".join(output)
+
+
 def transpile_cpp_host(
     module: Module,
     *,
@@ -649,6 +787,15 @@ def transpile_cpp_host(
     """Transpile a C++-host module into executable Python source."""
     if module.host != "cpp":
         raise ValueError("仅支持 C++ 宿主模块转译为 Python")
+    preprocessed_source = _preprocess_conditional_compilation(module.source)
+    if preprocessed_source != module.source:
+        from hywpy.frontend.parser import parse as parse_source
+
+        module = parse_source(
+            preprocessed_source,
+            host="cpp",
+            filename=module.source_path,
+        )
     raw_host = _host_code_with_gaps(module)
     extraction = extract_inline_python(raw_host)
     host_code = _interpolate_host_code(module, extraction.host_code)
