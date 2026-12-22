@@ -2620,6 +2620,60 @@ def _hywpy_atof(value: Any) -> float:
         return 0.0
 
 
+class _CppError(Exception):
+    """``std::exception``-style error object with ``what()``."""
+
+    def __init__(self, message: Any = "") -> None:
+        self.message = str(message)
+        super().__init__(self.message)
+
+    def what(self) -> str:
+        return self.message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+class _CppThrown(Exception):
+    """Python carrier for arbitrary C++ ``throw`` values."""
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+        super().__init__(str(value))
+
+    def __str__(self) -> str:
+        return str(self.value)
+
+
+def _hywpy_make_error(message: Any = "") -> _CppError:
+    return _CppError(message)
+
+
+def _hywpy_throw(value: Any) -> None:
+    raise _CppThrown(value)
+
+
+def _hywpy_exception_value(exc: BaseException) -> Any:
+    return exc.value if isinstance(exc, _CppThrown) else exc
+
+
+def _hywpy_exception_matches(exc: BaseException, kind: str) -> bool:
+    value = _hywpy_exception_value(exc)
+    if kind == "any":
+        return True
+    if kind == "error":
+        return isinstance(value, _CppError)
+    if kind == "int":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "char":
+        return isinstance(value, _CppChar)
+    if kind == "float":
+        return isinstance(value, float)
+    if kind == "string":
+        return isinstance(value, (str, _CppString, _CppChar))
+    return True
+
+
 def _hywpy_lower_bound(sequence: Any, value: Any) -> int:
     return bisect.bisect_left(list(sequence), value)
 

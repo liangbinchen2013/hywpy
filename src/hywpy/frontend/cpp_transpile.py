@@ -383,6 +383,15 @@ _STD_RUNTIME_FUNCTIONS = {
     "lcm": "_hywpy_lcm",
     "reverse": "_hywpy_reverse",
     "swap": None,
+    "runtime_error": "_hywpy_make_error",
+    "logic_error": "_hywpy_make_error",
+    "out_of_range": "_hywpy_make_error",
+    "invalid_argument": "_hywpy_make_error",
+    "overflow_error": "_hywpy_make_error",
+    "underflow_error": "_hywpy_make_error",
+    "domain_error": "_hywpy_make_error",
+    "length_error": "_hywpy_make_error",
+    "range_error": "_hywpy_make_error",
 }
 _ALGORITHM_CALLS = {
     "lower_bound": "_hywpy_lower_bound",
@@ -1999,6 +2008,11 @@ class _Transpiler:
         if text == "do":
             self._parse_do_while(indent, in_function=in_function)
             return
+        if text == "try":
+            self._parse_try(indent, in_function=in_function)
+            return
+        if text == "catch":
+            raise self._error(token, "catch 没有对应的 try")
         if text in {"switch", "case", "default"}:
             if text == "switch":
                 self._parse_switch(indent, in_function=in_function)
@@ -2094,6 +2108,67 @@ class _Transpiler:
                     return items
             items.append(current)
         raise self._error(owner, "圆括号未闭合", hint="请检查 '(' 与 ')' 是否成对")
+
+    def _parse_try(self, indent: int, *, in_function: bool) -> None:
+        keyword = self._advance()
+        self._emit("try:", keyword.line, indent)
+        self._parse_body(indent + 1, in_function=in_function)
+        if self._at_end() or self._peek().text != "catch":
+            raise self._error(
+                keyword,
+                "try 后缺少 catch 子句",
+                hint="请写成 try { ... } catch (...) { ... }",
+            )
+        self._scope_counter += 1
+        exc_name = f"_hywpy_exc_{self._scope_counter}"
+        self._emit(f"except Exception as {exc_name}:", keyword.line, indent)
+        branch_index = 0
+        has_catch_all = False
+        while not self._at_end() and self._peek().text == "catch":
+            catch_token = self._advance()
+            header = self._collect_parens(catch_token)
+            all_catch = "".join(item.text for item in header) == "..."
+            var_name: str | None = None
+            type_tokens = header
+            if not all_catch:
+                declaration = _parse_decl_lhs(header)
+                if declaration is not None:
+                    var_name, type_tokens = declaration
+                elif (
+                    len(header) >= 2
+                    and header[-1].kind == "id"
+                    and _is_identifier(header[-1].text)
+                    and header[-1].text not in _TYPE_ATOMS
+                ):
+                    var_name = header[-1].text
+                    type_tokens = header[:-1]
+            kind = "any" if all_catch else _catch_type_kind(type_tokens)
+            if kind == "any":
+                has_catch_all = True
+                if branch_index == 0:
+                    self._emit("if True:", catch_token.line, indent + 1)
+                else:
+                    self._emit("else:", catch_token.line, indent + 1)
+            else:
+                condition = _rt_call("_hywpy_exception_matches", exc_name, repr(kind))
+                branch = "if" if branch_index == 0 else "elif"
+                self._emit(f"{branch} {condition}:", catch_token.line, indent + 1)
+            with self._block_scope():
+                if var_name is not None:
+                    target = self._declare_variable(var_name, type_tokens, None)
+                    value_call = _rt_call("_hywpy_exception_value", exc_name)
+                    self._emit(
+                        f"{target} = {value_call}",
+                        catch_token.line,
+                        indent + 2,
+                    )
+                self._parse_body(indent + 2, in_function=in_function)
+            branch_index += 1
+            if has_catch_all:
+                break
+        if not has_catch_all:
+            self._emit("else:", keyword.line, indent + 1)
+            self._emit("raise", keyword.line, indent + 2)
 
     def _parse_do_while(self, indent: int, *, in_function: bool) -> None:
         keyword = self._advance()
@@ -3030,6 +3105,11 @@ class _Transpiler:
                     return ["pass"]
                 return ["break"]
             return ["continue"]
+        if first == "throw":
+            rest = tokens[1:]
+            if not rest:
+                return ["raise"]
+            return [_rt_call("_hywpy_throw", self._translate_expr(rest))]
         if first == "delete":
             return []
         if first == "enum":
@@ -6042,6 +6122,34 @@ def _is_type_spec(tokens: list[CppToken]) -> bool:
             index += 2
             saw_type = True
     return saw_type
+
+
+def _catch_type_kind(tokens: list[CppToken]) -> str:
+    texts = {token.text for token in tokens if token.kind == "id"}
+    if texts & {
+        "exception",
+        "runtime_error",
+        "logic_error",
+        "out_of_range",
+        "invalid_argument",
+        "overflow_error",
+        "underflow_error",
+        "domain_error",
+        "length_error",
+        "range_error",
+    }:
+        return "error"
+    if "string" in texts or "string_view" in texts:
+        return "string"
+    if "char" in texts and any(token.text == "*" for token in tokens):
+        return "string"
+    if "char" in texts:
+        return "char"
+    if texts & {"float", "double"}:
+        return "float"
+    if texts & {"int", "long", "short", "unsigned", "signed", "size_t"}:
+        return "int"
+    return "any"
 
 
 def _parse_decl_lhs(tokens: list[CppToken]) -> tuple[str, list[CppToken]] | None:

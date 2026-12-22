@@ -799,6 +799,59 @@ def test_extended_stl_algorithms_and_comparators() -> None:
     assert output == "5 1 0\n1 5\n42351\n3\n123\n123456\n654321\n1234\n"
 
 
+def test_try_catch_throw_exceptions() -> None:
+    output = _run(
+        """
+        try {
+            throw 5
+        } catch (int e) {
+            std::cout << "caught " << e << std::endl
+        }
+
+        try {
+            throw std::runtime_error("boom")
+        } catch (const std::exception &e) {
+            std::cout << "error " << e.what() << std::endl
+        }
+
+        try {
+            throw std::string("hello")
+        } catch (const char* msg) {
+            std::cout << "string " << msg << std::endl
+        }
+
+        try {
+            try {
+                throw 1
+            } catch (string s) {
+                std::cout << "wrong" << std::endl
+            } catch (...) {
+                std::cout << "inner" << std::endl
+                throw std::runtime_error("outer boom")
+            }
+        } catch (const std::exception &e) {
+            std::cout << e.what() << std::endl
+        }
+
+        try {
+            throw 42
+        } catch (const char* s) {
+            std::cout << "not string" << std::endl
+        } catch (int code) {
+            std::cout << "code " << code << std::endl
+        }
+
+        try {
+            throw std::runtime_error("x")
+        } catch (...) {
+            std::cout << "all" << std::endl
+        }
+        """
+    )
+
+    assert output == ("caught 5\nerror boom\nstring hello\ninner\nouter boom\ncode 42\nall\n")
+
+
 def test_unpinned_headerless_file_io_and_sleep_script_cli(
     tmp_path: Path,
     pytestconfig: pytest.Config,
