@@ -4732,6 +4732,82 @@ class _Transpiler:
                 return _rt_call(helper, value)
         return None
 
+    def _translate_mid_chrono_call(
+        self,
+        tokens: list[CppToken],
+        index: int,
+    ) -> tuple[str, int] | None:
+        cursor = index
+        if (
+            cursor + 1 < len(tokens)
+            and tokens[cursor].text == "std"
+            and tokens[cursor + 1].text == "::"
+        ):
+            cursor += 2
+        if (
+            cursor + 1 >= len(tokens)
+            or tokens[cursor].text != "chrono"
+            or tokens[cursor + 1].text != "::"
+        ):
+            return None
+        cursor += 2
+        if cursor >= len(tokens):
+            return None
+        head = tokens[cursor].text
+        end: int | None = None
+        if head == "duration_cast" and cursor + 1 < len(tokens) and tokens[cursor + 1].text == "<":
+            template_end = _skip_template_args(tokens, cursor + 1)
+            if template_end < len(tokens) and tokens[template_end].text == "(":
+                close = _find_matching(tokens, template_end, "(", ")")
+                if close is not None:
+                    end = close + 1
+        elif (
+            head
+            in {
+                "nanoseconds",
+                "microseconds",
+                "milliseconds",
+                "seconds",
+                "minutes",
+                "hours",
+            }
+            and cursor + 1 < len(tokens)
+            and tokens[cursor + 1].text == "("
+        ):
+            close = _find_matching(tokens, cursor + 1, "(", ")")
+            if close is not None:
+                end = close + 1
+        elif head in {"steady_clock", "system_clock", "high_resolution_clock"}:
+            if (
+                cursor + 4 < len(tokens)
+                and tokens[cursor + 1].text == "::"
+                and tokens[cursor + 2].text == "now"
+                and tokens[cursor + 3].text == "("
+                and tokens[cursor + 4].text == ")"
+            ):
+                end = cursor + 5
+                chain = [
+                    ".",
+                    "time_since_epoch",
+                    "(",
+                    ")",
+                    ".",
+                    "count",
+                    "(",
+                    ")",
+                ]
+                if (
+                    end + len(chain) <= len(tokens)
+                    and [token.text for token in tokens[end : end + len(chain)]] == chain
+                ):
+                    end += len(chain)
+        if end is None:
+            return None
+        translation = self._chrono_call(tokens[index:end])
+        if translation is None:
+            return None
+        return translation, end
+
     def _chrono_call(self, tokens: list[CppToken]) -> str | None:
         if not tokens:
             return None
@@ -5399,6 +5475,21 @@ class _Transpiler:
                 pieces.append(f"{_builtin_attr('len')}({self._resolve_name(text)})")
                 index += 5
                 continue
+            if token.kind == "id" and (
+                (text == "chrono" and index + 1 < count and tokens[index + 1].text == "::")
+                or (
+                    text == "std"
+                    and index + 3 < count
+                    and tokens[index + 1].text == "::"
+                    and tokens[index + 2].text == "chrono"
+                    and tokens[index + 3].text == "::"
+                )
+            ):
+                chrono_call = self._translate_mid_chrono_call(tokens, index)
+                if chrono_call is not None:
+                    pieces.append(chrono_call[0])
+                    index = chrono_call[1]
+                    continue
             if (
                 token.kind == "id"
                 and text == "sizeof"

@@ -628,6 +628,32 @@ def test_std_array_fixed_semantics() -> None:
     assert output == "3 777\n3 123\n4 5000\n2 98\n"
 
 
+def test_chrono_duration_arithmetic() -> None:
+    output = _run(
+        """
+        auto a = std::chrono::milliseconds(1500)
+        auto b = std::chrono::seconds(2)
+        auto c = std::chrono::milliseconds(500)
+        auto sum = a + c
+        auto diff = b - a
+        auto scaled = c * 3
+        auto divided = scaled / 3
+        std::cout << sum.count() << " " << diff.count() << " "
+        std::cout << scaled.count() << " " << divided.count() << std::endl
+        auto parts = std::chrono::duration_cast<std::chrono::seconds>(a)
+        std::cout << parts.count() << " " << (a < b) << " "
+        std::cout << (a == std::chrono::milliseconds(1500)) << " " << (b - a > c) << std::endl
+        std::cout << (b / c) << " " << (-c).count() << std::endl
+        auto start = std::chrono::steady_clock::now()
+        auto end = start + c
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(end - start)
+        std::cout << elapsed.count() << " " << (end > start) << std::endl
+        """
+    )
+
+    assert output == "2000 500 1500 500\n1 1 1 0\n4 -500\n500 1\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

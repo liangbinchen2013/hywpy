@@ -1936,15 +1936,55 @@ def _hywpy_bitset(size_or_value: Any = 0, value: Any = None) -> _CppBitset:
     return _CppBitset(size_or_value, value)
 
 
+def _trunc_div(left: int, right: int) -> int:
+    if right == 0:
+        raise ZeroDivisionError("duration division by zero")
+    quotient = abs(left) // abs(right)
+    return quotient if (left >= 0) == (right > 0) else -quotient
+
+
 class _HywpyTimePoint:
     __slots__ = ("_ns",)
 
     def __init__(self, ns: int) -> None:
         self._ns = int(ns)
 
-    def __sub__(self, other: _HywpyTimePoint) -> _HywpyDuration:
+    def __add__(self, other: Any) -> _HywpyTimePoint:
+        if isinstance(other, _HywpyDuration):
+            return _HywpyTimePoint(self._ns + other._ns)
+        return NotImplemented
+
+    def __radd__(self, other: Any) -> _HywpyTimePoint:
+        return self.__add__(other)
+
+    def __sub__(self, other: Any) -> Any:
         if isinstance(other, _HywpyTimePoint):
             return _HywpyDuration(self._ns - other._ns, "ns")
+        if isinstance(other, _HywpyDuration):
+            return _HywpyTimePoint(self._ns - other._ns)
+        return NotImplemented
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _HywpyTimePoint) and self._ns == other._ns
+
+    def __lt__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyTimePoint):
+            return self._ns < other._ns
+        return NotImplemented
+
+    def __le__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyTimePoint):
+            return self._ns <= other._ns
+        return NotImplemented
+
+    def __gt__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyTimePoint):
+            return self._ns > other._ns
+        return NotImplemented
+
+    def __ge__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyTimePoint):
+            return self._ns >= other._ns
         return NotImplemented
 
     def time_since_epoch(self) -> _HywpyDuration:
@@ -1973,8 +2013,94 @@ class _HywpyDuration:
             self._ns = int(float(value) * _DURATION_UNITS.get(unit, 1))
         self._unit = unit
 
+    @classmethod
+    def _from_ns(cls, ns: int, unit: str = "ns") -> _HywpyDuration:
+        instance = cls.__new__(cls)
+        instance._ns = int(ns)
+        instance._unit = unit
+        return instance
+
     def count(self) -> int:
-        return self._ns // _DURATION_UNITS.get(self._unit, 1)
+        return _trunc_div(self._ns, _DURATION_UNITS.get(self._unit, 1))
+
+    def _common_unit(self, other: _HywpyDuration) -> str:
+        if _DURATION_UNITS.get(other._unit, 1) < _DURATION_UNITS.get(self._unit, 1):
+            return other._unit
+        return self._unit
+
+    def __add__(self, other: Any) -> Any:
+        if isinstance(other, _HywpyDuration):
+            return _HywpyDuration._from_ns(self._ns + other._ns, self._common_unit(other))
+        if isinstance(other, _HywpyTimePoint):
+            return _HywpyTimePoint(other._ns + self._ns)
+        return NotImplemented
+
+    def __radd__(self, other: Any) -> Any:
+        if isinstance(other, _HywpyTimePoint):
+            return other + self
+        return NotImplemented
+
+    def __sub__(self, other: Any) -> Any:
+        if isinstance(other, _HywpyDuration):
+            return _HywpyDuration._from_ns(self._ns - other._ns, self._common_unit(other))
+        return NotImplemented
+
+    def __neg__(self) -> _HywpyDuration:
+        return _HywpyDuration._from_ns(-self._ns, self._unit)
+
+    def __mul__(self, other: Any) -> _HywpyDuration:
+        if isinstance(other, (int, float)) and not isinstance(other, bool):
+            if isinstance(other, float):
+                return _HywpyDuration._from_ns(int(self._ns * other), self._unit)
+            return _HywpyDuration._from_ns(self._ns * other, self._unit)
+        return NotImplemented
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other: Any) -> Any:
+        if isinstance(other, _HywpyDuration):
+            return _trunc_div(self._ns, other._ns)
+        if isinstance(other, (int, float)) and not isinstance(other, bool):
+            if isinstance(other, float):
+                return _HywpyDuration._from_ns(int(self._ns / other), self._unit)
+            return _HywpyDuration._from_ns(_trunc_div(self._ns, int(other)), self._unit)
+        return NotImplemented
+
+    def __floordiv__(self, other: Any) -> Any:
+        if isinstance(other, _HywpyDuration):
+            return _trunc_div(self._ns, other._ns)
+        if isinstance(other, (int, float)) and not isinstance(other, bool):
+            return _HywpyDuration._from_ns(_trunc_div(self._ns, int(other)), self._unit)
+        return NotImplemented
+
+    def __mod__(self, other: Any) -> _HywpyDuration:
+        if isinstance(other, _HywpyDuration):
+            quotient = _trunc_div(self._ns, other._ns)
+            return _HywpyDuration._from_ns(self._ns - quotient * other._ns, self._unit)
+        return NotImplemented
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _HywpyDuration) and self._ns == other._ns
+
+    def __lt__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyDuration):
+            return self._ns < other._ns
+        return NotImplemented
+
+    def __le__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyDuration):
+            return self._ns <= other._ns
+        return NotImplemented
+
+    def __gt__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyDuration):
+            return self._ns > other._ns
+        return NotImplemented
+
+    def __ge__(self, other: Any) -> bool:
+        if isinstance(other, _HywpyDuration):
+            return self._ns >= other._ns
+        return NotImplemented
 
     def __str__(self) -> str:
         return str(self.count())
