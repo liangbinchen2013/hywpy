@@ -368,6 +368,8 @@ _STD_RUNTIME_FUNCTIONS = {
     "fprintf": "_hywpy_fprintf",
     "fputs": "_hywpy_fputs",
     "fgets": "_hywpy_fgets",
+    "fread": "_hywpy_fread",
+    "fwrite": "_hywpy_fwrite",
     "puts": "_hywpy_fputs",
     "sprintf": "_hywpy_sprintf",
     "snprintf": "_hywpy_sprintf",
@@ -4901,6 +4903,28 @@ class _Transpiler:
             return None
         return " and ".join(checks) if len(checks) > 1 else checks[0]
 
+    def _translate_sizeof(self, tokens: list[CppToken]) -> str:
+        names = [token.text for token in tokens if token.kind == "id"]
+        if any(token.text == "*" for token in tokens):
+            return "8"
+        if "long" in names and "double" in names:
+            return "16"
+        if "double" in names:
+            return "8"
+        if "long" in names:
+            return "8"
+        if "short" in names:
+            return "2"
+        if any(name in names for name in {"char", "bool", "int8_t", "uint8_t"}):
+            return "1"
+        if any(name in names for name in {"int", "float", "int32_t", "uint32_t"}):
+            return "4"
+        if any(name in names for name in {"size_t", "int64_t", "uint64_t"}):
+            return "8"
+        if _is_type_spec(tokens):
+            return "4"
+        return _rt_call("_hywpy_sizeof", self._translate_expr(tokens))
+
     def _translate_lambda_expression(
         self,
         tokens: list[CppToken],
@@ -5335,6 +5359,17 @@ class _Transpiler:
                 pieces.append(f"{_builtin_attr('len')}({self._resolve_name(text)})")
                 index += 5
                 continue
+            if (
+                token.kind == "id"
+                and text == "sizeof"
+                and index + 1 < count
+                and tokens[index + 1].text == "("
+            ):
+                close = _find_matching(tokens, index + 1, "(", ")")
+                if close is not None:
+                    pieces.append(self._translate_sizeof(tokens[index + 2 : close]))
+                    index = close + 1
+                    continue
             if (
                 token.kind == "id"
                 and text == "get"

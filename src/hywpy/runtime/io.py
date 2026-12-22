@@ -15,6 +15,7 @@ import io as _io
 import math
 import os
 import random
+import struct
 import sys
 import time
 from collections import deque
@@ -2370,17 +2371,156 @@ def _hywpy_ostringstream(initial: Any = None) -> _HywpyStringStream:
     return _HywpyStringStream(initial, kind="ostringstream")
 
 
+def _hywpy_sizeof(value: Any) -> int:
+    if isinstance(value, (bool, _CppChar)):
+        return 1
+    if isinstance(value, int):
+        return 4
+    if isinstance(value, float):
+        return 8
+    if isinstance(value, (str, _CppString)):
+        return len(value)
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return 0
+        return len(value) * _hywpy_sizeof(value[0])
+    return 4
+
+
+def _binary_read_value(chunk: bytes, size: int, sample: Any = None) -> Any:
+    if size == 1 and isinstance(sample, _CppChar):
+        return _CppChar(chunk[0])
+    if isinstance(sample, float):
+        if size == 4:
+            return struct.unpack("<f", chunk)[0]
+        if size == 8:
+            return struct.unpack("<d", chunk)[0]
+    if isinstance(sample, _CppChar) and size == 1:
+        return _CppChar(chunk[0])
+    if size == 4:
+        return struct.unpack("<i", chunk)[0]
+    if size == 8:
+        return struct.unpack("<q", chunk)[0]
+    if size == 2:
+        return struct.unpack("<h", chunk)[0]
+    if size == 1:
+        return chunk[0]
+    return int.from_bytes(chunk, "little", signed=False)
+
+
+def _binary_write_value(value: Any, size: int) -> bytes:
+    if isinstance(value, _CppChar):
+        value = int(value)
+    if isinstance(value, bool):
+        value = int(value)
+    if isinstance(value, float):
+        if size == 4:
+            return struct.pack("<f", value)
+        if size == 8:
+            return struct.pack("<d", value)
+    if isinstance(value, str):
+        return value.encode("utf-8")[:size].ljust(size, b"\0")
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)[:size].ljust(size, b"\0")
+    number = int(value)
+    return (number & ((1 << (size * 8)) - 1)).to_bytes(size, "little")
+
+
+def _hywpy_fread(buffer: Any, size: Any, count: Any, stream: Any) -> int:
+    item_size = max(1, int(size))
+    item_count = max(0, int(count))
+    if item_count == 0:
+        return 0
+    file_obj = getattr(stream, "_file", None)
+    if file_obj is None:
+        return 0
+    try:
+        data = file_obj.read(item_size * item_count)
+    except (OSError, ValueError):
+        if stream is not None:
+            stream._fail = True
+        return 0
+    if isinstance(data, str):
+        data = data.encode("utf-8", errors="replace")
+    if not data:
+        if stream is not None:
+            stream._eof = True
+        return 0
+    read_items = len(data) // item_size
+    if len(data) < item_size * item_count and stream is not None:
+        stream._eof = True
+    if isinstance(buffer, _CppString):
+        chars = [
+            _CppChar(
+                data[index * item_size]
+                if item_size == 1
+                else data[index * item_size : (index + 1) * item_size]
+            )
+            for index in range(read_items)
+        ]
+        buffer._chars[:read_items] = chars
+        return read_items
+    sample = None
+    if isinstance(buffer, list):
+        for candidate in buffer:
+            if candidate is not None:
+                sample = candidate
+                break
+    values = [
+        _binary_read_value(
+            data[index * item_size : (index + 1) * item_size],
+            item_size,
+            sample,
+        )
+        for index in range(read_items)
+    ]
+    if isinstance(buffer, list):
+        if len(buffer) < read_items:
+            buffer.extend([None] * (read_items - len(buffer)))
+        buffer[:read_items] = values
+    return read_items
+
+
+def _hywpy_fwrite(buffer: Any, size: Any, count: Any, stream: Any) -> int:
+    item_size = max(1, int(size))
+    item_count = max(0, int(count))
+    if item_count == 0:
+        return 0
+    if isinstance(buffer, (str, _CppString)):
+        raw = str(buffer).encode("utf-8")
+        payload = raw[: item_size * item_count]
+    elif isinstance(buffer, (bytes, bytearray)):
+        payload = bytes(buffer)[: item_size * item_count]
+    else:
+        items = list(buffer) if hasattr(buffer, "__iter__") else [buffer]
+        available = min(item_count, len(items))
+        payload = b"".join(_binary_write_value(item, item_size) for item in items[:available])
+    if not payload:
+        return 0
+    file_obj = getattr(stream, "_file", None)
+    if file_obj is None:
+        return 0
+    try:
+        file_obj.write(payload)
+        if hasattr(file_obj, "flush"):
+            file_obj.flush()
+    except (OSError, ValueError, TypeError):
+        if stream is not None:
+            stream._fail = True
+        return 0
+    return len(payload) // item_size
+
+
 def _hywpy_fopen(path: Any, mode: Any = "r") -> _HywpyStream:
-    mode_text = str(mode)
-    if "b" in mode_text:
-        mode_text = mode_text.replace("b", "")
+    raw_mode = str(mode)
+    mode_text = raw_mode.replace("b", "")
     if "r" in mode_text and "+" not in mode_text:
         kind = "ifstream"
     elif "a" in mode_text or "w" in mode_text:
         kind = "ofstream" if "+" not in mode_text else "fstream"
     else:
         kind = "fstream"
-    return _HywpyStream(path, mode_text, kind=kind)
+    return _HywpyStream(path, raw_mode, kind=kind)
 
 
 def _hywpy_fclose(stream: Any) -> int:
@@ -2391,8 +2531,11 @@ def _hywpy_fclose(stream: Any) -> int:
 
 def _hywpy_freopen(path: Any, mode: Any, target: Any = "stdin") -> Any:
     """Redirect ``stdin`` / ``stdout`` / ``stderr`` like C ``freopen``."""
+
     target_name = str(target)
-    mode_text = str(mode).replace("b", "")
+    raw_mode = str(mode)
+    mode_text = raw_mode.replace("b", "")
+    binary = "b" in raw_mode
     if "r" in mode_text and "+" not in mode_text:
         kind = "ifstream"
     elif "a" in mode_text:
@@ -2403,16 +2546,15 @@ def _hywpy_freopen(path: Any, mode: Any, target: Any = "stdin") -> Any:
         python_mode = "r+" if "r" in mode_text else "w+"
     else:
         python_mode = mode_text or "r"
+    if binary and "b" not in python_mode:
+        python_mode += "b"
     filename = str(path)
+    open_options: dict[str, Any] = (
+        {} if binary else {"encoding": "utf-8", "errors": "replace", "newline": ""}
+    )
     try:
         if target_name == "stdin":
-            stream = open(
-                filename,
-                python_mode,
-                encoding="utf-8",
-                errors="replace",
-                newline="",
-            )
+            stream = open(filename, python_mode, **open_options)
             try:
                 sys.stdin.flush()
             except (OSError, ValueError):
@@ -2420,7 +2562,7 @@ def _hywpy_freopen(path: Any, mode: Any, target: Any = "stdin") -> Any:
             sys.stdin = stream
             cin.reset()
         elif target_name == "stderr":
-            stream = open(filename, python_mode, encoding="utf-8", errors="replace", newline="")
+            stream = open(filename, python_mode, **open_options)
             sys.stderr = stream
         else:
             if hasattr(sys.stdout, "flush"):
@@ -2428,13 +2570,7 @@ def _hywpy_freopen(path: Any, mode: Any, target: Any = "stdin") -> Any:
                     sys.stdout.flush()
                 except (OSError, ValueError):
                     pass
-            stream = open(
-                filename,
-                python_mode,
-                encoding="utf-8",
-                errors="replace",
-                newline="",
-            )
+            stream = open(filename, python_mode, **open_options)
             sys.stdout = stream
         return _HywpyStream(filename, python_mode, kind=kind)
     except OSError as exc:

@@ -544,6 +544,34 @@ def test_vector_emplace_back() -> None:
     assert output == "123\n0z 1a 2b \n1\n"
 
 
+def test_binary_fread_fwrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    output = _run(
+        """
+        FILE *fp = fopen("binary.bin", "wb")
+        std::vector<int> values = {1, -2, 300}
+        std::vector<double> doubles = {1.5, -2.25}
+        int w1 = fwrite(values, sizeof(values[0]), 3, fp)
+        int w2 = fwrite(doubles, sizeof(double), 2, fp)
+        fclose(fp)
+        std::cout << w1 << " " << w2 << std::endl
+
+        FILE *reader = fopen("binary.bin", "rb")
+        std::vector<int> out(3)
+        int n1 = fread(out, sizeof(int), 3, reader)
+        std::cout << n1 << " " << out[0] << " " << out[1] << " " << out[2] << std::endl
+        std::vector<double> dout = {0.0, 0.0}
+        int n2 = fread(dout, sizeof(double), 2, reader)
+        std::cout << n2 << " " << dout[0] << " " << dout[1] << std::endl
+        std::cout << fread(out, sizeof(int), 1, reader) << std::endl
+        fclose(reader)
+        """
+    )
+
+    assert output == "3 2\n3 1 -2 300\n2 1.5 -2.25\n0\n"
+    assert len((tmp_path / "binary.bin").read_bytes()) == 28
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """
