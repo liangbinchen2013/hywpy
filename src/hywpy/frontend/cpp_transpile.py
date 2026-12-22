@@ -3966,6 +3966,10 @@ class _Transpiler:
             return "state", _rt_call("_hywpy_oct")
         if texts in (["dec"], ["std", "::", "dec"]):
             return "state", _rt_call("_hywpy_dec")
+        if texts in (["boolalpha"], ["std", "::", "boolalpha"]):
+            return "state", _rt_call("_hywpy_boolalpha")
+        if texts in (["noboolalpha"], ["std", "::", "noboolalpha"]):
+            return "state", _rt_call("_hywpy_noboolalpha")
         if texts in (["flush"], ["std", "::", "flush"], ["ends"], ["std", "::", "ends"]):
             return "ignore", ""
         start = 0
@@ -3982,11 +3986,12 @@ class _Transpiler:
             return "state", _rt_call(helper, inner)
         if (
             len(texts) > start + 2
-            and texts[start] in {"setfill"}
+            and texts[start] == "setfill"
             and texts[start + 1] == "("
             and texts[-1] == ")"
         ):
-            return "ignore", ""
+            inner = self._translate_expr(tokens[start + 2 : -1])
+            return "state", _rt_call("_hywpy_setfill", inner)
         return None
 
     def _translate_stream_out(

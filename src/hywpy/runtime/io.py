@@ -25,6 +25,8 @@ _OSTREAM_PRECISION: int | None = None
 _OSTREAM_WIDTH: int | None = None
 _OSTREAM_HEX = False
 _OSTREAM_OCT = False
+_OSTREAM_FILL = " "
+_OSTREAM_BOOLALPHA = False
 
 
 def _hywpy_fixed() -> None:
@@ -53,13 +55,40 @@ def _hywpy_setw(value: Any) -> None:
     _OSTREAM_WIDTH = int(value)
 
 
+def _hywpy_setfill(value: Any) -> str:
+    global _OSTREAM_FILL
+    text = str(value)
+    _OSTREAM_FILL = text[0] if text else " "
+    return _OSTREAM_FILL
+
+
+def _hywpy_boolalpha() -> None:
+    global _OSTREAM_BOOLALPHA
+    _OSTREAM_BOOLALPHA = True
+
+
+def _hywpy_noboolalpha() -> None:
+    global _OSTREAM_BOOLALPHA
+    _OSTREAM_BOOLALPHA = False
+
+
 def _hywpy_reset_ios_flags() -> None:
-    global _OSTREAM_FIXED, _OSTREAM_PRECISION, _OSTREAM_WIDTH, _OSTREAM_HEX, _OSTREAM_OCT
+    global \
+        _OSTREAM_FIXED, \
+        _OSTREAM_PRECISION, \
+        _OSTREAM_WIDTH, \
+        _OSTREAM_HEX, \
+        _OSTREAM_OCT, \
+        _OSTREAM_FILL, \
+        _OSTREAM_BOOLALPHA
     _OSTREAM_FIXED = False
     _OSTREAM_PRECISION = None
     _OSTREAM_WIDTH = None
     _OSTREAM_HEX = False
     _OSTREAM_OCT = False
+
+    _OSTREAM_FILL = " "
+    _OSTREAM_BOOLALPHA = False
 
 
 def _hywpy_hex() -> None:
@@ -85,7 +114,7 @@ def _to_str(item: Any) -> str:
     global _OSTREAM_WIDTH
     text: str
     if isinstance(item, bool):
-        text = "1" if item else "0"
+        text = ("true" if item else "false") if _OSTREAM_BOOLALPHA else ("1" if item else "0")
     elif isinstance(item, _CppChar):
         text = str(item)
     elif isinstance(item, _CppString):
@@ -115,7 +144,7 @@ def _to_str(item: Any) -> str:
         text = str(item)
     if _OSTREAM_WIDTH is not None:
         if len(text) < _OSTREAM_WIDTH:
-            text = text.rjust(_OSTREAM_WIDTH)
+            text = _OSTREAM_FILL[0] * max(0, _OSTREAM_WIDTH - len(text)) + text
         _OSTREAM_WIDTH = None
     return text
 

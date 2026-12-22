@@ -453,6 +453,21 @@ def test_string_cmath_cctype_and_cstring_helpers() -> None:
     )
 
 
+def test_setfill_and_boolalpha_manipulators() -> None:
+    output = _run(
+        """
+        std::cout << std::setfill('*') << std::setw(5) << 42 << "|"
+        std::cout << std::setw(3) << 7 << std::endl
+        std::cout << true << " " << false << " "
+        std::cout << std::boolalpha << true << " " << false << " "
+        std::cout << std::noboolalpha << true << " " << false << std::endl
+        std::cout << std::setfill('0') << std::setw(4) << 9 << std::setfill(' ') << std::endl
+        """
+    )
+
+    assert output == "***42|**7\n1 0 true false 1 0\n0009\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """
