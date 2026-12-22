@@ -2208,6 +2208,11 @@ class _Transpiler:
         resolved = self._resolve_name(name)
         return self._var_containers.get(resolved) or self._var_containers.get(name)
 
+    def _is_map_container(self, text: str) -> bool:
+        resolved = self._resolve_name(text)
+        kind = self._var_containers.get(resolved) or self._var_containers.get(text)
+        return kind in {"map", "unordered_map"}
+
     def _parse_for(self, indent: int, *, in_function: bool) -> None:
         keyword = self._advance()
         if self._peek() is None or self._peek().text != "(":
@@ -2315,7 +2320,7 @@ class _Transpiler:
             )
         init, condition, step = parts
         loop_bindings: dict[str, str] = {}
-        for part in _split_top_level(init, ",") if init else []:
+        for part in _split_top_level(init, ",", angle_aware=True) if init else []:
             assignment = _find_top_level_assignment(part)
             lhs = assignment[0] if assignment is not None else part
             declaration = _parse_decl_lhs(lhs)
@@ -2335,7 +2340,7 @@ class _Transpiler:
                 with self._loop_scope():
                     self._parse_body(indent + 1, in_function=in_function)
                 return
-            for part in _split_top_level(init, ",") if init else []:
+            for part in _split_top_level(init, ",", angle_aware=True) if init else []:
                 for line in self._translate_simple_tokens(part, in_function=in_function):
                     self._emit(line, keyword.line, indent)
             condition_text = self._translate_expr(condition) if condition else "True"
@@ -2448,6 +2453,14 @@ class _Transpiler:
         if split is None or split[1] != "=":
             return None
         lhs, _, start_tokens = split
+        if (
+            len(start_tokens) >= 4
+            and start_tokens[-4].text == "."
+            and start_tokens[-3].text == "begin"
+            and start_tokens[-2].text == "("
+            and start_tokens[-1].text == ")"
+        ):
+            return None
         decl = _parse_decl_lhs(lhs)
         name = decl[0] if decl is not None else (lhs[0].text if len(lhs) == 1 else None)
         if name is None or not _is_identifier(name):
@@ -4794,6 +4807,11 @@ class _Transpiler:
                         pieces.append(pointer_expr)
                         index += 2
                         continue
+                    if index + 2 >= count or tokens[index + 2].text not in {".", "->", "[", "("}:
+                        operand = self._translate_expr(tokens[index + 1 : index + 2])
+                        pieces.append(_rt_call("_hywpy_deref", operand))
+                        index += 2
+                        continue
             lv = self._subscript_lvalue(tokens, index)
             if lv is not None:
                 base_tokens, key_groups, end = lv
@@ -4917,6 +4935,7 @@ class _Transpiler:
                 and tokens[index + 2].text == "begin"
                 and tokens[index + 3].text == "("
                 and tokens[index + 4].text == ")"
+                and not self._is_map_container(text)
             ):
                 pieces.append("0")
                 index += 5
@@ -4928,6 +4947,7 @@ class _Transpiler:
                 and tokens[index + 2].text == "end"
                 and tokens[index + 3].text == "("
                 and tokens[index + 4].text == ")"
+                and not self._is_map_container(text)
             ):
                 pieces.append(f"{_builtin_attr('len')}({self._resolve_name(text)})")
                 index += 5
@@ -5594,6 +5614,21 @@ def _container_kind(tokens: list[CppToken]) -> str:
         "ostringstream",
         "stringstream",
     }
+    for index, token in enumerate(tokens[:-1]):
+        if (
+            token.text == "::"
+            and tokens[index + 1].kind == "id"
+            and tokens[index + 1].text
+            in {
+                "iterator",
+                "const_iterator",
+                "reverse_iterator",
+                "const_reverse_iterator",
+                "value_type",
+                "size_type",
+            }
+        ):
+            return ""
     for token in tokens:
         if token.kind == "id" and token.text in known:
             return "vector" if token.text == "array" else token.text
@@ -5766,6 +5801,22 @@ def _is_type_spec(tokens: list[CppToken]) -> bool:
             if end is None:
                 return False
             index = end
+        while (
+            index + 1 < count
+            and tokens[index].text == "::"
+            and tokens[index + 1].kind == "id"
+            and tokens[index + 1].text
+            in {
+                "iterator",
+                "const_iterator",
+                "reverse_iterator",
+                "const_reverse_iterator",
+                "value_type",
+                "size_type",
+            }
+        ):
+            index += 2
+            saw_type = True
     return saw_type
 
 

@@ -580,6 +580,40 @@ def test_tuple_structured_bindings_and_tie() -> None:
     assert output == "1 hi 3\n15\n89\n3 7 \na1 b2 \n1112\n"
 
 
+def test_map_iterators_and_mutable_entries() -> None:
+    output = _run(
+        """
+        std::map<int, int> mp
+        mp[3] = 30
+        mp[1] = 10
+        mp[2] = 20
+        for (std::map<int, int>::iterator it = mp.begin(); it != mp.end(); ++it) {
+            std::cout << it->first << ":" << it->second << " "
+        }
+        std::cout << std::endl
+        auto it = mp.find(2)
+        if (it != mp.end()) {
+            it->second += 5
+            std::cout << (*it).first << " " << (*it).second << std::endl
+        }
+        auto missing = mp.find(9)
+        std::cout << (missing == mp.end()) << std::endl
+        mp.erase(mp.find(1))
+        for (auto& [k, v] : mp) std::cout << k << v << " "
+        std::cout << std::endl
+        std::unordered_map<int, int> um
+        um[2] = 22
+        um[1] = 11
+        auto uit = um.begin()
+        std::cout << uit->first << " " << uit->second << std::endl
+        auto found = um.find(1)
+        std::cout << found->first << " " << found->second << std::endl
+        """
+    )
+
+    assert output == "1:10 2:20 3:30 \n2 25\n1\n225 330 \n2 22\n1 11\n"
+
+
 def test_extended_stl_algorithms_and_comparators() -> None:
     output = _run(
         """

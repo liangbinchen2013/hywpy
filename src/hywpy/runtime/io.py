@@ -682,14 +682,138 @@ class _CppSet(set):
         return len(self) == 0
 
 
+class _CppMapEntry:
+    """Mutable ``pair<const K, V>`` view returned by map iterators."""
+
+    __slots__ = ("_owner", "_key")
+
+    def __init__(self, owner: _CppMap, key: Any) -> None:
+        self._owner = owner
+        self._key = key
+
+    @property
+    def first(self) -> Any:
+        return self._key
+
+    @property
+    def second(self) -> Any:
+        return self._owner[self._key]
+
+    @second.setter
+    def second(self, value: Any) -> None:
+        self._owner[self._key] = value
+
+    def __iter__(self):
+        yield self.first
+        yield self.second
+
+    def __getitem__(self, index: int) -> Any:
+        if index == 0:
+            return self.first
+        if index == 1:
+            return self.second
+        raise IndexError(index)
+
+    def __len__(self) -> int:
+        return 2
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, _CppMapEntry):
+            return self.first == other.first and self.second == other.second
+        if isinstance(other, _CppPair):
+            return self.first == other.first and self.second == other.second
+        return False
+
+    def __repr__(self) -> str:
+        return f"({self.first!r}, {self.second!r})"
+
+
+class _CppMapIterator:
+    """Bidirectional-style iterator over a ``_CppMap`` snapshot."""
+
+    def __init__(
+        self,
+        owner: _CppMap,
+        index: int = 0,
+        keys: list[Any] | None = None,
+    ) -> None:
+        self._owner = owner
+        self._index = index
+        self._keys = list(owner._iter_keys()) if keys is None else keys
+
+    def __iter__(self) -> _CppMapIterator:
+        return self
+
+    def __next__(self) -> _CppMapEntry:
+        if self._index >= len(self._keys):
+            raise StopIteration
+        entry = self.deref()
+        self._index += 1
+        return entry
+
+    def deref(self) -> _CppMapEntry:
+        if self._index < 0 or self._index >= len(self._keys):
+            raise IndexError("map iterator out of range")
+        return _CppMapEntry(self._owner, self._keys[self._index])
+
+    @property
+    def first(self) -> Any:
+        return self.deref().first
+
+    @property
+    def second(self) -> Any:
+        return self.deref().second
+
+    @second.setter
+    def second(self, value: Any) -> None:
+        self.deref().second = value
+
+    def __add__(self, step: Any) -> _CppMapIterator:
+        return _CppMapIterator(self._owner, self._index + int(step), self._keys)
+
+    def __sub__(self, step: Any) -> _CppMapIterator:
+        return _CppMapIterator(self._owner, self._index - int(step), self._keys)
+
+    def _at_end(self) -> bool:
+        return self._index < 0 or self._index >= len(self._keys)
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, _CppMapIterator) or self._owner is not other._owner:
+            return False
+        if self._at_end() or other._at_end():
+            return self._at_end() and other._at_end()
+        if self._keys == other._keys:
+            return self._index == other._index
+        return self._keys[self._index] == other._keys[other._index]
+
+    def __ne__(self, other: Any) -> bool:
+        return not self.__eq__(other)
+
+
 class _CppMap(dict):
     """Dict with ``std::map`` ordered iteration, count and default-zero lookup."""
 
     def __missing__(self, key: Any) -> Any:
         return 0
 
+    def _iter_keys(self) -> list[Any]:
+        return sorted(dict.keys(self))
+
     def __iter__(self):
-        return iter(sorted(super().__iter__()))
+        return iter(self._iter_keys())
+
+    def begin(self) -> _CppMapIterator:
+        return _CppMapIterator(self, 0)
+
+    def end(self) -> _CppMapIterator:
+        keys = self._iter_keys()
+        return _CppMapIterator(self, len(keys), keys)
+
+    def find(self, key: Any) -> _CppMapIterator:
+        keys = self._iter_keys()
+        if key in self:
+            return _CppMapIterator(self, keys.index(key), keys)
+        return _CppMapIterator(self, len(keys), keys)
 
     def count(self, key: Any) -> int:
         return 1 if key in self else 0
@@ -701,6 +825,10 @@ class _CppMap(dict):
         return len(self) == 0
 
     def erase(self, key: Any) -> None:
+        if isinstance(key, _CppMapIterator):
+            if not key._at_end():
+                self.pop(key.deref().first, None)
+            return
         self.pop(key, None)
 
     def at(self, key: Any) -> Any:
@@ -1139,6 +1267,13 @@ def _hywpy_tuple(*items: Any) -> tuple[Any, ...]:
     return tuple(items)
 
 
+def _hywpy_deref(value: Any) -> Any:
+    deref = getattr(value, "deref", None)
+    if callable(deref):
+        return deref()
+    return value[0]
+
+
 class _CppQueue:
     """``std::queue`` wrapper."""
 
@@ -1337,8 +1472,11 @@ class _CppMultiSet:
 class _CppUnorderedMap(_CppMap):
     """Insertion-ordered map (``std::unordered_map`` compatible methods)."""
 
+    def _iter_keys(self) -> list[Any]:
+        return list(dict.keys(self))
+
     def __iter__(self):
-        return iter(super(_CppMap, self).__iter__())
+        return iter(self._iter_keys())
 
 
 class _CppUnorderedSet(_CppSet):
