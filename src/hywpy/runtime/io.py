@@ -9,6 +9,7 @@ by the symbol table.
 from __future__ import annotations
 
 import bisect
+import functools
 import heapq
 import io as _io
 import math
@@ -2288,6 +2289,20 @@ def _hywpy_erase_unique(container: Any) -> int:
     elif isinstance(container, list):
         del container[length:]
     return length
+
+
+def _hywpy_cmp_to_key(comparator: Any) -> Any:
+    if comparator is None:
+        return functools.cmp_to_key(lambda left, right: (left > right) - (left < right))
+
+    def compare(left: Any, right: Any) -> int:
+        if comparator(left, right):
+            return -1
+        if comparator(right, left):
+            return 1
+        return 0
+
+    return functools.cmp_to_key(compare)
 
 
 def _hywpy_exit(code: Any = 0) -> None:
