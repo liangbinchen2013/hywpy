@@ -521,6 +521,29 @@ def test_stringstream_clear_seekg_tellg() -> None:
     assert output == ("10 20 1 0\n1 1 1 0\n1 0 0 \n10 8\n40 50 5\nok 7\n")
 
 
+def test_vector_emplace_back() -> None:
+    output = _run(
+        """
+        std::vector<int> v
+        v.emplace_back(3)
+        v.emplace_back(1)
+        v.emplace_back(2)
+        std::sort(v.begin(), v.end())
+        for (auto x : v) std::cout << x
+        std::cout << std::endl
+        std::vector<std::pair<int, std::string>> vp
+        vp.emplace_back(1, "a")
+        vp.emplace_back(2, "b")
+        vp.emplace(vp.begin(), 0, "z")
+        for (auto &p : vp) std::cout << p.first << p.second << " "
+        std::cout << std::endl
+        std::cout << (vp[0].first == 0) << std::endl
+        """
+    )
+
+    assert output == "123\n0z 1a 2b \n1\n"
+
+
 def test_cstring_strstr_chr_tok() -> None:
     output = _run(
         """

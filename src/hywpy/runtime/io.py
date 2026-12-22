@@ -669,6 +669,25 @@ class _CppVector(list):
     def push_back(self, value: Any) -> None:
         self.append(value)
 
+    def _emplace_value(self, args: tuple[Any, ...]) -> Any:
+        if not args:
+            return None
+        if len(args) == 1:
+            return args[0]
+        if len(args) == 2:
+            return _CppPair(args[0], args[1])
+        return tuple(args)
+
+    def emplace_back(self, *args: Any) -> Any:
+        value = self._emplace_value(args)
+        self.append(value)
+        return value
+
+    def emplace(self, index: Any, *args: Any) -> Any:
+        value = self._emplace_value(args)
+        list.insert(self, int(index), value)
+        return value
+
     def pop_back(self) -> Any:
         return self.pop()
 
