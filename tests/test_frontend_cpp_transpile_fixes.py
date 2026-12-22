@@ -289,3 +289,10 @@ def test_unmatched_parenthesis_at_end_of_statement_reports_bracket_error() -> No
     assert error.span is not None
     assert error.span.line == 2
     assert error.span.column == 18
+
+
+def test_inheritance_reports_clear_e1003() -> None:
+    with pytest.raises(HywpyError) as excinfo:
+        _transpile("class Derived : public Base { };\nint main() { return 0; }\n")
+    assert excinfo.value.code == "E1003"
+    assert "继承" in excinfo.value.message

@@ -1864,6 +1864,12 @@ class _Transpiler:
         self._advance()
         class_name = name_token.text
         brace = self._peek()
+        if brace is not None and brace.text == ":":
+            raise self._error(
+                brace,
+                f"方言暂不支持继承：{kind} {class_name} : ...",
+                hint="请改用标准 C++ 写法（自动原生编译），或移除继承基类",
+            )
         if brace is None or brace.text != "{":
             raise self._error(
                 keyword,
