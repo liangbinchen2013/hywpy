@@ -135,8 +135,10 @@ _CONTAINERS = frozenset(
         "set",
         "unordered_set",
         "multiset",
+        "unordered_multiset",
         "map",
         "unordered_map",
+        "multimap",
         "pair",
         "tuple",
         "optional",
@@ -155,8 +157,10 @@ _CONTAINER_FACTORY = {
     "set": "_hywpy_set",
     "unordered_set": "_hywpy_unordered_set",
     "multiset": "_hywpy_multiset",
+    "unordered_multiset": "_hywpy_unordered_multiset",
     "map": "_hywpy_map",
     "unordered_map": "_hywpy_unordered_map",
+    "multimap": "_hywpy_multimap",
     "queue": "_hywpy_queue",
     "stack": "_hywpy_stack",
     "priority_queue": "_hywpy_priority_queue",
@@ -2211,7 +2215,7 @@ class _Transpiler:
     def _is_map_container(self, text: str) -> bool:
         resolved = self._resolve_name(text)
         kind = self._var_containers.get(resolved) or self._var_containers.get(text)
-        return kind in {"map", "unordered_map"}
+        return kind in {"map", "unordered_map", "multimap"}
 
     def _parse_for(self, indent: int, *, in_function: bool) -> None:
         keyword = self._advance()
@@ -2453,13 +2457,7 @@ class _Transpiler:
         if split is None or split[1] != "=":
             return None
         lhs, _, start_tokens = split
-        if (
-            len(start_tokens) >= 4
-            and start_tokens[-4].text == "."
-            and start_tokens[-3].text == "begin"
-            and start_tokens[-2].text == "("
-            and start_tokens[-1].text == ")"
-        ):
+        if start_tokens and start_tokens[-1].text == ")":
             return None
         decl = _parse_decl_lhs(lhs)
         name = decl[0] if decl is not None else (lhs[0].text if len(lhs) == 1 else None)
@@ -3328,13 +3326,23 @@ class _Transpiler:
             "set",
             "unordered_set",
             "multiset",
+            "unordered_multiset",
             "map",
             "unordered_map",
+            "multimap",
             "queue",
             "stack",
         }:
             factory = _CONTAINER_FACTORY.get(kind, "_hywpy_vec")
-            if kind in {"set", "unordered_set", "multiset", "map", "unordered_map"}:
+            if kind in {
+                "set",
+                "unordered_set",
+                "multiset",
+                "unordered_multiset",
+                "map",
+                "unordered_map",
+                "multimap",
+            }:
                 if args:
                     return _rt_call(factory, args[0])
                 return _rt_call(factory)
@@ -3381,7 +3389,15 @@ class _Transpiler:
             if kind in {"pair", "tuple"}:
                 return rendered
             if factory is not None:
-                if kind in {"set", "unordered_set", "multiset", "map", "unordered_map"}:
+                if kind in {
+                    "set",
+                    "unordered_set",
+                    "multiset",
+                    "unordered_multiset",
+                    "map",
+                    "unordered_map",
+                    "multimap",
+                }:
                     return _rt_call(factory, rendered)
                 if kind in {"queue", "stack", "priority_queue"}:
                     min_heap = _priority_queue_min_heap(type_tokens or [])
@@ -3395,7 +3411,15 @@ class _Transpiler:
         if kind in {"pair", "tuple"}:
             return expression
         if factory is not None:
-            if kind in {"set", "unordered_set", "multiset", "map", "unordered_map"}:
+            if kind in {
+                "set",
+                "unordered_set",
+                "multiset",
+                "unordered_multiset",
+                "map",
+                "unordered_map",
+                "multimap",
+            }:
                 return _rt_call(factory, expression)
             if kind == "priority_queue":
                 min_heap = _priority_queue_min_heap(type_tokens or [])
@@ -3432,9 +3456,9 @@ class _Transpiler:
             and _find_matching(tokens, 0, "{", "}") == len(tokens) - 1
         ):
             return self._translate_container_braces(tokens[1:-1], kind)
-        if kind in {"map", "unordered_map"}:
+        if kind in {"map", "unordered_map", "multimap"}:
             return "{}"
-        if kind in {"set", "unordered_set"}:
+        if kind in {"set", "unordered_set", "unordered_multiset"}:
             return "set()"
         if kind in {"pair", "tuple", "bitset"}:
             return None
@@ -3446,7 +3470,7 @@ class _Transpiler:
         parts = _split_top_level(tokens, ",")
         if parts == [[]] or not parts:
             parts = []
-        if kind in {"map", "unordered_map"}:
+        if kind in {"map", "unordered_map", "multimap"}:
             pairs: list[str] = []
             for part in parts:
                 if (
@@ -5009,7 +5033,17 @@ class _Transpiler:
                     if end is not None:
                         template_end = end
                 if (
-                    member in {"vector", "deque", "list", "array", "set", "unordered_set"}
+                    member
+                    in {
+                        "vector",
+                        "deque",
+                        "list",
+                        "array",
+                        "set",
+                        "unordered_set",
+                        "unordered_multiset",
+                        "multimap",
+                    }
                     and template_end < count
                     and tokens[template_end].text == "{"
                 ):
@@ -5091,9 +5125,11 @@ class _Transpiler:
                         "list",
                         "set",
                         "multiset",
+                        "unordered_multiset",
                         "unordered_set",
                         "map",
                         "unordered_map",
+                        "multimap",
                         "queue",
                         "stack",
                         "priority_queue",
@@ -5598,8 +5634,10 @@ def _container_kind(tokens: list[CppToken]) -> str:
         "set",
         "unordered_set",
         "multiset",
+        "unordered_multiset",
         "map",
         "unordered_map",
+        "multimap",
         "priority_queue",
         "queue",
         "stack",
@@ -5941,8 +5979,10 @@ def _default_plain(type_tokens: list[CppToken]) -> str | None:
         return "[]"
     if kind == "set":
         return "set()"
-    if kind == "map":
+    if kind in {"map", "multimap"}:
         return "{}"
+    if kind == "unordered_multiset":
+        return "set()"
     return None
 
 
@@ -5959,7 +5999,7 @@ def _default_value(type_tokens: list[CppToken]) -> str:
     if category == "char":
         return '""'
     names = {token.text for token in type_tokens if token.kind == "id"}
-    if names & {"map", "unordered_map", "set", "unordered_set"}:
+    if names & {"map", "unordered_map", "multimap", "set", "unordered_set", "unordered_multiset"}:
         return "{}"
     if names & {"vector", "deque", "list", "array"}:
         return "[]"

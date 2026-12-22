@@ -1479,6 +1479,201 @@ class _CppUnorderedMap(_CppMap):
         return iter(self._iter_keys())
 
 
+class _CppUnorderedMultiSet:
+    """Insertion-ordered multiset (``std::unordered_multiset`` compatible methods)."""
+
+    def __init__(self, items: Any = ()) -> None:
+        self._data: list[Any] = list(items or ())
+
+    def insert(self, value: Any) -> None:
+        self._data.append(value)
+
+    def erase(self, value: Any) -> None:
+        self._data = [item for item in self._data if item != value]
+
+    def count(self, value: Any) -> int:
+        return self._data.count(value)
+
+    def find(self, value: Any) -> int:
+        try:
+            return self._data.index(value)
+        except ValueError:
+            return -1
+
+    def size(self) -> int:
+        return len(self._data)
+
+    def empty(self) -> bool:
+        return not self._data
+
+    def clear(self) -> None:
+        self._data.clear()
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __contains__(self, value: object) -> bool:
+        return value in self._data
+
+
+class _CppMultiMapIterator:
+    """Iterator over ``_CppMultiMap`` pairs."""
+
+    def __init__(
+        self,
+        owner: _CppMultiMap,
+        index: int = 0,
+        entries: list[_CppPair] | None = None,
+    ) -> None:
+        self._owner = owner
+        self._index = index
+        self._entries = list(owner._data) if entries is None else entries
+
+    def __iter__(self) -> _CppMultiMapIterator:
+        return self
+
+    def __next__(self) -> _CppPair:
+        if self._index >= len(self._entries):
+            raise StopIteration
+        entry = self.deref()
+        self._index += 1
+        return entry
+
+    def deref(self) -> _CppPair:
+        if self._index < 0 or self._index >= len(self._entries):
+            raise IndexError("multimap iterator out of range")
+        return self._entries[self._index]
+
+    @property
+    def first(self) -> Any:
+        return self.deref().first
+
+    @property
+    def second(self) -> Any:
+        return self.deref().second
+
+    @second.setter
+    def second(self, value: Any) -> None:
+        self.deref().second = value
+
+    def __add__(self, step: Any) -> _CppMultiMapIterator:
+        return _CppMultiMapIterator(self._owner, self._index + int(step), self._entries)
+
+    def __sub__(self, step: Any) -> _CppMultiMapIterator:
+        return _CppMultiMapIterator(self._owner, self._index - int(step), self._entries)
+
+    def _at_end(self) -> bool:
+        return self._index < 0 or self._index >= len(self._entries)
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, _CppMultiMapIterator) or self._owner is not other._owner:
+            return False
+        if self._at_end() or other._at_end():
+            return self._at_end() and other._at_end()
+        return self._entries[self._index] == other._entries[other._index]
+
+    def __ne__(self, other: Any) -> bool:
+        return not self.__eq__(other)
+
+
+class _CppMultiMap:
+    """Sorted multimap storing duplicate keys in insertion order."""
+
+    def __init__(self, items: Any = ()) -> None:
+        self._data: list[_CppPair] = []
+        if items is not None:
+            source = items.items() if isinstance(items, dict) else items
+            for item in source:
+                self.insert(item)
+
+    def _as_pair(self, entry: Any, value: Any = None) -> _CppPair:
+        if value is not None:
+            return _CppPair(entry, value)
+        if isinstance(entry, _CppPair):
+            return entry
+        if isinstance(entry, _CppMapEntry):
+            return _CppPair(entry.first, entry.second)
+        if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+            return _CppPair(entry[0], entry[1])
+        raise TypeError("multimap entry must be a pair")
+
+    def insert(self, entry: Any, value: Any = None) -> _CppMultiMapIterator:
+        pair = self._as_pair(entry, value)
+        index = 0
+        while index < len(self._data) and self._data[index].first <= pair.first:
+            index += 1
+        self._data.insert(index, pair)
+        return _CppMultiMapIterator(self, index)
+
+    def _lower_index(self, key: Any) -> int:
+        index = 0
+        while index < len(self._data) and self._data[index].first < key:
+            index += 1
+        return index
+
+    def _upper_index(self, key: Any) -> int:
+        index = 0
+        while index < len(self._data) and self._data[index].first <= key:
+            index += 1
+        return index
+
+    def begin(self) -> _CppMultiMapIterator:
+        return _CppMultiMapIterator(self, 0)
+
+    def end(self) -> _CppMultiMapIterator:
+        entries = list(self._data)
+        return _CppMultiMapIterator(self, len(entries), entries)
+
+    def find(self, key: Any) -> _CppMultiMapIterator:
+        index = self._lower_index(key)
+        if index < len(self._data) and self._data[index].first == key:
+            return _CppMultiMapIterator(self, index)
+        return self.end()
+
+    def lower_bound(self, key: Any) -> _CppMultiMapIterator:
+        return _CppMultiMapIterator(self, self._lower_index(key))
+
+    def upper_bound(self, key: Any) -> _CppMultiMapIterator:
+        return _CppMultiMapIterator(self, self._upper_index(key))
+
+    def equal_range(self, key: Any) -> _CppPair:
+        return _CppPair(self.lower_bound(key), self.upper_bound(key))
+
+    def count(self, key: Any) -> int:
+        return self._upper_index(key) - self._lower_index(key)
+
+    def erase(self, key: Any) -> Any:
+        if isinstance(key, _CppMultiMapIterator):
+            if not key._at_end():
+                target = key.deref()
+                for index, item in enumerate(self._data):
+                    if item is target:
+                        del self._data[index]
+                        return _CppMultiMapIterator(self, index)
+            return key
+        before = len(self._data)
+        self._data = [item for item in self._data if item.first != key]
+        return before - len(self._data)
+
+    def size(self) -> int:
+        return len(self._data)
+
+    def empty(self) -> bool:
+        return not self._data
+
+    def clear(self) -> None:
+        self._data.clear()
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __iter__(self):
+        return iter(list(self._data))
+
+
 class _CppUnorderedSet(_CppSet):
     """Insertion-ordered set (``std::unordered_set`` compatible methods)."""
 
@@ -1623,6 +1818,14 @@ def _hywpy_unordered_map(items: Any = ()) -> _CppUnorderedMap:
     if isinstance(items, dict):
         return _CppUnorderedMap(items)
     return _CppUnorderedMap(dict(items))
+
+
+def _hywpy_multimap(items: Any = ()) -> _CppMultiMap:
+    return _CppMultiMap(items)
+
+
+def _hywpy_unordered_multiset(items: Any = ()) -> _CppUnorderedMultiSet:
+    return _CppUnorderedMultiSet(items)
 
 
 def _hywpy_unordered_set(items: Any = ()) -> _CppUnorderedSet:

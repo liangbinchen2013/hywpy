@@ -614,6 +614,53 @@ def test_map_iterators_and_mutable_entries() -> None:
     assert output == "1:10 2:20 3:30 \n2 25\n1\n225 330 \n2 22\n1 11\n"
 
 
+def test_multimap_and_unordered_multiset() -> None:
+    output = _run(
+        """
+        std::multimap<int, std::string> mm = {{2, "b"}, {1, "a"}, {2, "bb"}, {3, "c"}}
+        std::cout << mm.size() << " " << mm.count(2) << std::endl
+        for (auto it = mm.begin(); it != mm.end(); ++it) {
+            std::cout << it->first << ":" << it->second << " "
+        }
+        std::cout << std::endl
+        for (auto& [k, v] : mm) std::cout << k << v << " "
+        std::cout << std::endl
+        auto found = mm.find(2)
+        found->second = "B"
+        std::cout << found->first << "=" << found->second << " "
+        std::cout << (mm.find(9) == mm.end()) << std::endl
+        for (auto it = mm.lower_bound(2); it != mm.upper_bound(2); ++it) {
+            std::cout << it->first << it->second << " "
+        }
+        std::cout << std::endl
+        auto range = mm.equal_range(2)
+        std::cout << range.first->first << " " << range.second->first << std::endl
+        std::cout << mm.erase(2) << " " << mm.size() << " " << mm.count(2) << std::endl
+        for (auto it = mm.begin(); it != mm.end(); ++it) std::cout << it->first << it->second << " "
+        std::cout << std::endl
+        mm.erase(mm.begin())
+        for (auto it = mm.begin(); it != mm.end(); ++it) std::cout << it->first << it->second << " "
+        std::cout << std::endl
+
+        std::unordered_multiset<int> us = {3, 1, 3, 2, 3}
+        std::cout << us.size() << " " << us.count(3) << " "
+        for (auto x : us) { std::cout << x }
+        std::cout << std::endl
+        us.erase(3)
+        std::cout << us.count(3) << " " << us.size() << " "
+        us.insert(7)
+        us.insert(1)
+        for (auto x : us) { std::cout << x }
+        std::cout << std::endl
+        """
+    )
+
+    assert output == (
+        "4 2\n1:a 2:b 2:bb 3:c \n1a 2b 2bb 3c \n2=B 1\n2B 2bb \n"
+        "2 3\n2 2 0\n1a 3c \n3c \n5 3 31323\n0 2 1271\n"
+    )
+
+
 def test_extended_stl_algorithms_and_comparators() -> None:
     output = _run(
         """
